@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Portable Tern Pets schema-v1 packs (Python 3.10+, Pillow).
+
+Public API: normalize_pack(dict) -> dict, loads_pack(bytes | str) -> dict,
+dumps_pack(dict) -> bytes, import_pack(path) -> dict, export_pack(path, dict).
+All APIs validate and sanitize embedded rasters; failures raise PackError.
+Only import/export touch files. No archive entries, URLs, or executable hooks
+are supported. Missing states are deliberately not synthesized.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import io
+import json
+import os
+import re
+import stat
+import sys
+import unicodedata
+import warnings
+from pathlib import Path
+from typing import Any
+
+MAX_PACK_BYTES = 8 * 1024 * 1024
+MAX_ASSET_BYTES = 2 * 1024 * 1024
+MAX_DIMENSION = 1024
+MAX_FRAME_PIXELS = 1024 * 1024
+MAX_FRAMES = 64
+MAX_TOTAL_PIXELS = 16 * 1024 * 1024
+MAX_TEXT_LENGTH = 80
+STATES = (
+    "idle", "working", "happy", "sad", "sleeping", "greeting", "thinking", "excited"
+)
+FIELDS = {"schema_version", "id", "name", "author", "style", "images"}
+
+
+class PackError(ValueError):
+    """A safe, fixed diagnostic suitable for displaying to users."""
+
+
+class _AssetBuffer(io.BytesIO):
+    def write(self, data: bytes) -> int:
+        if self.tell() + len(data) > MAX_ASSET_BYTES:
+            raise PackError("An image is too large. Use smaller images.")
+        return super().write(data)
+
+
+def _text(value: Any) -> str:
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= MAX_TEXT_LENGTH
+        or value != value.strip()
+        or any(unicodedata.category(char).startswith("C") for char in value)
+    ):
+        raise PackError("Pack names, author and style must be short plain text.")
+    return value
+
+
+def _raster(encoded: Any, kind: str, pixels: list[int]) -> str:
+    # Import lazily so even a missing optional dependency gets a safe diagnostic.
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        raise PackError("Install the pack helper's Pillow dependency first.") from None
+
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_ASSET_BYTES + 2) // 3):
+        raise PackError("An image is missing or too large.")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise PackError("Images must use standard base64 encoding.") from None
+    if not raw or len(raw) > MAX_ASSET_BYTES:
+        raise PackError("An image is missing or too large.")
+    frames = []
+    durations = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            # Restrict decoder selection: never allow SVG, EPS or external tools.
+            with Image.open(io.BytesIO(raw), formats=[kind]) as image:
+                if image.format != kind:
+                    raise PackError("Still images must be PNG; motion images must be GIF.")
+                width, height = image.size
+                if (
+                    width < 1 or height < 1
+                    or width > MAX_DIMENSION or height > MAX_DIMENSION
+                    or width * height > MAX_FRAME_PIXELS
+                ):
+                    raise PackError("Images must be at most 1024 by 1024 pixels.")
+                # Iterate rather than asking n_frames, which scans unbounded GIFs.
+                for index in range(MAX_FRAMES + 1):
+                    try:
+                        image.seek(index)
+                    except EOFError:
+                        break
+                    if index == MAX_FRAMES or (kind == "PNG" and index != 0):
+                        raise PackError("Use still PNGs and GIFs with at most 64 frames.")
+                    width, height = image.size
+                    if (
+                        width < 1 or height < 1
+                        or width > MAX_DIMENSION or height > MAX_DIMENSION
+                        or width * height > MAX_FRAME_PIXELS
+                    ):
+                        raise PackError("Images must be at most 1024 by 1024 pixels.")
+                    pixels[0] += width * height
+                    if pixels[0] > MAX_TOTAL_PIXELS:
+                        raise PackError("The pack has too many decoded image pixels.")
+                    image.load()
+                    frame = image.convert("RGBA")
+                    # Strip all source metadata, comments and application blocks.
+                    frame.info.clear()
+                    frames.append(frame)
+                    duration = image.info.get("duration", 100)
+                    durations.append(max(20, min(10000, int(duration))))
+                if not frames:
+                    raise PackError("An image has no readable frames.")
+            with _AssetBuffer() as output:
+                if kind == "PNG":
+                    frames[0].save(output, format="PNG")
+                else:
+                    frames[0].save(
+                        output, format="GIF", save_all=True,
+                        append_images=frames[1:], duration=durations,
+                        loop=0, disposal=2, optimize=False,
+                    )
+                return base64.b64encode(output.getvalue()).decode("ascii")
+    except PackError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError,
+            OverflowError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise PackError("An image is damaged or is not a supported PNG or GIF.") from None
+    finally:
+        for frame in frames:
+            frame.close()
+
+
+def _serialize(pack: dict[str, Any]) -> bytes:
+    data = json.dumps(pack, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(data) > MAX_PACK_BYTES:
+        raise PackError("The pack exceeds the 8 MiB size limit.")
+    return data
+
+
+def normalize_pack(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Validate exact schema and return metadata-free, embedded PNG/GIF assets.
+
+    Limits: 8 MiB JSON; 2 MiB per encoded raster before/after sanitization;
+    1024x1024 pixels/frame; 64 frames/GIF; 16,777,216 pixels across all frames.
+    Text fields are 1..80 Unicode characters without controls or edge whitespace;
+    IDs are 1..64 lowercase ASCII letters/digits/hyphens, beginning alphanumeric.
+    GIF playback is normalized to infinite looping and 20..10,000 ms/frame.
+    """
+    if type(manifest) is not dict or set(manifest) != FIELDS:
+        raise PackError("The pack does not match schema version 1.")
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+        raise PackError("This pack schema version is not supported.")
+    identifier = manifest["id"]
+    if not isinstance(identifier, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier) is None:
+        raise PackError("The pack ID must be a short lowercase identifier.")
+    name, author, style = (_text(manifest[field]) for field in ("name", "author", "style"))
+    images = manifest["images"]
+    if type(images) is not dict or "idle" not in images or not set(images) <= set(STATES):
+        raise PackError("The pack needs idle images and only supported pet states.")
+    normalized = {}
+    pixels = [0]
+    for state in STATES:
+        if state not in images:
+            continue
+        entry = images[state]
+        if type(entry) is not dict or set(entry) not in ({"still"}, {"still", "motion"}):
+            raise PackError("Each state needs a still image and optional motion image.")
+        normalized[state] = {"still": _raster(entry["still"], "PNG", pixels)}
+        if "motion" in entry:
+            normalized[state]["motion"] = _raster(entry["motion"], "GIF", pixels)
+    result = {
+        "schema_version": 1, "id": identifier, "name": name,
+        "author": author, "style": style, "images": normalized,
+    }
+    _serialize(result)
+    return result
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise PackError("The pack contains duplicate JSON fields.")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value: str) -> None:
+    raise PackError("The pack must contain strict JSON.")
+
+
+def loads_pack(data: bytes | str) -> dict[str, Any]:
+    """Read bounded strict UTF-8 JSON, rejecting duplicate fields and nonfinite values."""
+    if not isinstance(data, (bytes, str)):
+        raise PackError("The pack must contain UTF-8 JSON.")
+    try:
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        if len(data) > MAX_PACK_BYTES:
+            raise PackError("The pack exceeds the 8 MiB size limit.")
+        manifest = json.loads(
+            data.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_constant
+        )
+    except (UnicodeError, ValueError, RecursionError) as error:
+        if isinstance(error, PackError):
+            raise
+        raise PackError("The pack must contain valid UTF-8 JSON.") from None
+    return normalize_pack(manifest)
+
+
+def dumps_pack(manifest: dict[str, Any]) -> bytes:
+    """Return normalized UTF-8 JSON, without a trailing newline (at most 8 MiB)."""
+    return _serialize(normalize_pack(manifest))
+
+
+def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Read a regular file without following a final-component symlink."""
+    descriptor = None
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise PackError("Choose a regular pack file, not a symbolic link.")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise PackError("Choose a regular pack file.")
+        if info.st_size > MAX_PACK_BYTES:
+            raise PackError("The pack exceeds the 8 MiB size limit.")
+        with os.fdopen(descriptor, "rb") as source:
+            descriptor = None
+            data = source.read(MAX_PACK_BYTES + 1)
+        return loads_pack(data)
+    except OSError:
+        raise PackError("The pack file could not be read.") from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def export_pack(path: str | os.PathLike[str], manifest: dict[str, Any]) -> None:
+    """Validate before exclusively creating a regular file; never overwrite a path."""
+    _create_pack(path, dumps_pack(manifest))
+
+
+def _create_pack(path: str | os.PathLike[str], data: bytes) -> None:
+    descriptor = None
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as destination:
+            descriptor = None
+            destination.write(data)
+    except FileExistsError:
+        raise PackError("A file already exists there. Choose another destination.") from None
+    except OSError:
+        raise PackError("The pack file could not be written. Choose another destination.") from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        if len(args) != 2 or args[0] not in ("import", "export"):
+            raise PackError("Use pack.py import PATH or pack.py export PATH.")
+        if args[0] == "import":
+            # Do not normalize twice; this result is already sanitized.
+            sys.stdout.buffer.write(_serialize(import_pack(Path(args[1]))))
+        else:
+            manifest = loads_pack(sys.stdin.buffer.read(MAX_PACK_BYTES + 1))
+            _create_pack(Path(args[1]), _serialize(manifest))
+        return 0
+    except (PackError, OSError, ValueError, RecursionError, MemoryError) as error:
+        message = str(error) if isinstance(error, PackError) else "The pack could not be processed."
+        print("Tern Pets: " + message, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
