@@ -246,7 +246,7 @@ def main() -> int:
         from openai_image import generate_image
 
         manifest = build_pack(generate_image(description, style), style)
-        sys.stdout.buffer.write(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
+        sys.stdout.buffer.write(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         return 0
     except PackError as error:
         print("Tern Pets: " + " ".join(str(error).split()), file=sys.stderr)

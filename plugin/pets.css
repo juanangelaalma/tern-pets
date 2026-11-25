@@ -1,0 +1,19 @@
+.sf-image[data-role='tern-pets-pixel'],
+.sf-image[data-role='tern-pets-still'],
+.sf-image[data-role='tern-pets-motion'] {
+  image-rendering: pixelated;
+}
+
+.sf-image[data-role='tern-pets-still'] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-image[data-role='tern-pets-motion'] {
+    display: none;
+  }
+
+  .sf-image[data-role='tern-pets-still'] {
+    display: block;
+  }
+}

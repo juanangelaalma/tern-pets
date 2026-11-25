@@ -1,0 +1,13 @@
+schema = 1
+id = "tern-pets"
+name = "Tern Pets"
+version = "0.1.0"
+description = "A little life in your terminal."
+icon = "heart"
+host = "host.luau"
+window = "window.luau"
+styles = ["pets.css"]
+
+[[blocks]]
+id = "companion"
+title = "Tern Pets"

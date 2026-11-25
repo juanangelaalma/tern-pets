@@ -17,8 +17,9 @@ import json
 import os
 import re
 import stat
+import struct
+import tempfile
 import sys
-import unicodedata
 import warnings
 from pathlib import Path
 from typing import Any
@@ -51,8 +52,13 @@ def _text(value: Any) -> str:
     if (
         not isinstance(value, str)
         or not 1 <= len(value) <= MAX_TEXT_LENGTH
-        or value != value.strip()
-        or any(unicodedata.category(char).startswith("C") for char in value)
+        or value != value.strip(" \t\r\n\v\f")
+        or any(
+            ord(char) < 32 or 127 <= ord(char) <= 159
+            or 0xD800 <= ord(char) <= 0xDFFF
+            or 0x202A <= ord(char) <= 0x202E or 0x2066 <= ord(char) <= 0x2069
+            for char in value
+        )
     ):
         raise PackError("Pack names, author and style must be short plain text.")
     return value
@@ -75,6 +81,8 @@ def _raster(encoded: Any, kind: str, pixels: list[int]) -> str:
         raise PackError("An image is missing or too large.")
     frames = []
     durations = []
+    old_max_pixels = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = MAX_FRAME_PIXELS
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -111,9 +119,13 @@ def _raster(encoded: Any, kind: str, pixels: list[int]) -> str:
                     frame = image.convert("RGBA")
                     # Strip all source metadata, comments and application blocks.
                     frame.info.clear()
+                    duration = max(20, min(10000, int(image.info.get("duration", 100))))
+                    if frames and frame.tobytes() == frames[-1].tobytes():
+                        frame.close()
+                        durations[-1] = min(10000, durations[-1] + duration)
+                        continue
                     frames.append(frame)
-                    duration = image.info.get("duration", 100)
-                    durations.append(max(20, min(10000, int(duration))))
+                    durations.append(duration)
                 if not frames:
                     raise PackError("An image has no readable frames.")
             with _AssetBuffer() as output:
@@ -129,9 +141,10 @@ def _raster(encoded: Any, kind: str, pixels: list[int]) -> str:
     except PackError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError,
-            OverflowError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            OverflowError, IndexError, struct.error, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise PackError("An image is damaged or is not a supported PNG or GIF.") from None
     finally:
+        Image.MAX_IMAGE_PIXELS = old_max_pixels
         for frame in frames:
             frame.close()
 
@@ -219,13 +232,49 @@ def dumps_pack(manifest: dict[str, Any]) -> bytes:
     return _serialize(normalize_pack(manifest))
 
 
+def _open_import(path: str | os.PathLike[str]) -> int:
+    if os.name != "nt":
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    # lstat + open cannot reject a raced Windows junction or symlink. Open the
+    # final reparse point itself, then query attributes on that same handle.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    query = kernel.GetFileInformationByHandleEx
+    query.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    path = os.fspath(path)
+    handle = create(path, 0x80000000, 7, None, 3, 0x00200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attrs = (wintypes.DWORD * 2)()
+        if not query(handle, 9, ctypes.byref(attrs), ctypes.sizeof(attrs)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if attrs[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise PackError("Choose a regular pack file, not a symbolic link.")
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        handle = None  # the descriptor owns the handle
+        return descriptor
+    finally:
+        if handle is not None:
+            close(handle)
+
+
 def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Read a regular file without following a final-component symlink."""
     descriptor = None
     try:
-        if stat.S_ISLNK(os.lstat(path).st_mode):
-            raise PackError("Choose a regular pack file, not a symbolic link.")
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        descriptor = _open_import(path)
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise PackError("Choose a regular pack file.")
@@ -248,19 +297,31 @@ def export_pack(path: str | os.PathLike[str], manifest: dict[str, Any]) -> None:
 
 
 def _create_pack(path: str | os.PathLike[str], data: bytes) -> None:
-    descriptor = None
+    destination = Path(path)
+    temporary = None
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(descriptor, "wb") as destination:
-            descriptor = None
-            destination.write(data)
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".tern-pet-", delete=False) as stream:
+            temporary = stream.name
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # Windows rename never replaces a destination. Link offers the same
+        # exclusive, atomic publication on POSIX.
+        if os.name == "nt":
+            os.rename(temporary, destination)
+            temporary = None
+        else:
+            os.link(temporary, destination)
     except FileExistsError:
         raise PackError("A file already exists there. Choose another destination.") from None
     except OSError:
         raise PackError("The pack file could not be written. Choose another destination.") from None
     finally:
-        if descriptor is not None:
-            os.close(descriptor)
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:

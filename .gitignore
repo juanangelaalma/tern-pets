@@ -1,0 +1,4 @@
+__pycache__/
+.venv/
+/plugin/tern.d.luau
+/target/
