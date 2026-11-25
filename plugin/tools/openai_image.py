@@ -17,7 +17,7 @@ from pack import PackError
 _ENDPOINT_HOST = "api.openai.com"
 _ENDPOINT_PATH = "/v1/images/generations"
 _MODEL = "gpt-image-2.6-flare"
-_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+_MAX_IMAGE_BYTES = 8 * 1024 * 1024 - 1
 _MAX_BASE64_CHARS = 4 * ((_MAX_IMAGE_BYTES + 2) // 3)
 _MAX_RESPONSE_BYTES = _MAX_BASE64_CHARS + 64 * 1024
 _TIMEOUT_SECONDS = 120
