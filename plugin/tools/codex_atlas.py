@@ -14,6 +14,7 @@ from typing import Any
 
 CELL_SIZE = (192, 208)
 ATLAS_SIZE = (1536, 1872)
+LOOK_ATLAS_SIZE = (1536, 2288)
 ROWS = {
     "idle": (280, 110, 110, 140, 140, 320),
     "running-right": (120,) * 7 + (220,),
@@ -209,7 +210,7 @@ def _static_geometry(raw: bytes, expected: tuple[int, int]) -> None:
             elif kind in (b"ANIM", b"ANMF"):
                 raise PackError("Codex spritesheets must not be animated.")
     if not sizes or any(size != expected for size in sizes):
-        raise PackError("A Codex image does not have the required dimensions.")
+        raise PackError(f"Expected a Codex image measuring {expected[0]} by {expected[1]} pixels.")
 
 
 def validate_transport(images: Any) -> None:
@@ -279,14 +280,19 @@ def normalize_images(images: Any) -> dict[str, dict[str, str]]:
 
 
 def atlas_to_pack(atlas, *, identifier: str, name: str, description: str,
-                  author: str = "Not specified", style: str = "Codex atlas") -> dict[str, Any]:
+                  author: str = "Not specified", style: str = "Codex atlas",
+                  sprite_version: int = 1) -> dict[str, Any]:
     """Validate official atlas cells and create a portable schema-v2 pack.
 
+    Version 2 adds a neutral pose and two look-direction rows. These are
+    validated but are not part of the nine portable animation loops.
     No resizing, palette conversion, alpha changes, or external programs are used.
     Encoded atlas input is bounded at 15 MiB; dimensions are checked before decode.
     """
     from pack import MAX_CODEX_PACK_BYTES, PackError, _codex_metadata, _serialize
     Image, _ = _dependencies()
+    v2 = sprite_version == 2
+    expected = LOOK_ATLAS_SIZE if v2 else ATLAS_SIZE
     result = _codex_metadata(
         identifier=identifier, name=name, description=description, author=author, style=style,
     )
@@ -295,21 +301,27 @@ def atlas_to_pack(atlas, *, identifier: str, name: str, description: str,
         if isinstance(atlas, bytes):
             if len(atlas) > MAX_CODEX_PACK_BYTES:
                 raise PackError("The Codex spritesheet exceeds the 15 MiB size limit.")
-            _static_geometry(atlas, ATLAS_SIZE)
+            _static_geometry(atlas, expected)
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 with Image.open(io.BytesIO(atlas), formats=["PNG", "WEBP"]) as source:
-                    if source.size != ATLAS_SIZE or getattr(source, "n_frames", 1) != 1:
-                        raise PackError("Codex spritesheets must be a single 1536 by 1872 image.")
+                    if source.size != expected or getattr(source, "n_frames", 1) != 1:
+                        raise PackError(f"Expected a single {expected[0]} by {expected[1]} Codex spritesheet.")
                     if "A" not in source.getbands():
                         raise PackError("Codex spritesheets require an alpha channel.")
                     image = source.convert("RGBA")
         elif isinstance(atlas, Image.Image):
-            if atlas.size != ATLAS_SIZE or "A" not in atlas.getbands():
-                raise PackError("Codex spritesheets must be 1536 by 1872 with an alpha channel.")
+            if atlas.size != expected or "A" not in atlas.getbands():
+                raise PackError(f"Codex spritesheets must be {expected[0]} by {expected[1]} with an alpha channel.")
             image = atlas.convert("RGBA")
         else:
             raise PackError("Choose a PNG or WebP Codex spritesheet.")
+        if v2:
+            width, height = CELL_SIZE
+            for row in range(len(ROWS), expected[1] // height):
+                for column in range(expected[0] // width):
+                    with image.crop((column * width, row * height, (column + 1) * width, (row + 1) * height)) as frame:
+                        _visible(frame)
         images = {}
         for row, (state, durations) in enumerate(ROWS.items()):
             frames = []
@@ -323,7 +335,9 @@ def atlas_to_pack(atlas, *, identifier: str, name: str, description: str,
                         frame.info.clear()
                     else:
                         try:
-                            if any(high for _, high in frame.getextrema()):
+                            if v2 and row == 0 and column == len(durations):
+                                _visible(frame)
+                            elif any(high for _, high in frame.getextrema()):
                                 raise PackError("Unused Codex atlas cells must be fully transparent with zero RGB.")
                         finally:
                             frame.close()

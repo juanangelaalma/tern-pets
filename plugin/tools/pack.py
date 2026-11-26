@@ -275,7 +275,11 @@ def _parse_json(data: bytes | str) -> Any:
             and manifest["schema_version"] == 2
         ):
             raise PackError("The pack exceeds the 8 MiB size limit.")
-    except (UnicodeError, ValueError, RecursionError) as error:
+    except json.JSONDecodeError as error:
+        raise PackError(f"Invalid JSON at line {error.lineno}, column {error.colno}: {error.msg}.") from None
+    except UnicodeError:
+        raise PackError("The pack must be encoded as UTF-8.") from None
+    except (ValueError, RecursionError) as error:
         if isinstance(error, PackError):
             raise
         raise PackError("The pack must contain valid UTF-8 JSON.") from None
@@ -360,10 +364,12 @@ def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
     if path.name.lower() != "pet.json":
         return loads_pack(data)
     manifest = _parse_json(data)
-    if type(manifest) is not dict or set(manifest) != {
-        "id", "displayName", "description", "spritesheetPath"
-    }:
-        raise PackError("The Codex pet.json does not match the official manifest.")
+    required = {"id", "displayName", "description", "spritesheetPath"}
+    if type(manifest) is not dict or not required <= manifest.keys() <= required | {"spriteVersionNumber"}:
+        raise PackError("The Codex pet.json does not match the supported manifest fields.")
+    sprite_version = manifest.get("spriteVersionNumber", 1)
+    if type(sprite_version) is not int or sprite_version not in (1, 2):
+        raise PackError("Codex spriteVersionNumber must be 1 or 2.")
     sheet = manifest["spritesheetPath"]
     if not isinstance(sheet, str) or sheet not in ("spritesheet.webp", "spritesheet.png"):
         raise PackError("Codex spritesheetPath must name the sibling spritesheet.webp or spritesheet.png.")
@@ -375,7 +381,7 @@ def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
     from codex_atlas import atlas_to_pack
     return atlas_to_pack(
         _read_import(path.parent / sheet, MAX_CODEX_PACK_BYTES), identifier=identifier, name=name,
-        description=description,
+        description=description, sprite_version=sprite_version,
     )
 
 

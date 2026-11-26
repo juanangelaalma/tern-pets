@@ -141,6 +141,22 @@ class CodexImportTests(unittest.TestCase):
             (root / "spritesheet.webp").write_bytes(self.webp)
             self.assert_contract(pack.import_pack(path))
 
+    def test_extended_atlas_import_preserves_standard_animations(self):
+        with tempfile.TemporaryDirectory() as directory, Image.new("RGBA", (1536, 2288)) as atlas:
+            root = Path(directory)
+            atlas.paste(self.atlas)
+            with tile(0, 2) as pose:
+                atlas.paste(pose, (6 * CELL[0], 0))
+                for row in (9, 10):
+                    for column in range(8):
+                        atlas.paste(pose, (column * CELL[0], row * CELL[1]))
+            manifest = dict(MANIFEST, spriteVersionNumber=2)
+            path = self.make_package(root, manifest, encode(atlas))
+            self.assert_contract(pack.import_pack(path))
+            self.make_package(root, manifest)
+            with self.assertRaisesRegex(pack.PackError, "1536 by 2288"):
+                pack.import_pack(path)
+
     def test_cli_import_outputs_portable_v2_json(self):
         process = subprocess.run(
             [sys.executable, str(TOOLS / "pack.py"), "import", str(self.manifest_path)],
@@ -171,6 +187,7 @@ class CodexImportTests(unittest.TestCase):
             ("displayName", [None, "", " leading", "line\nbreak"]),
             ("description", [None, "", "trailing ", "line\nbreak", "x" * 281]),
             ("spritesheetPath", [None, 1, "other.png"]),
+            ("spriteVersionNumber", [True, None, "2", 3]),
         ):
             invalid.extend(dict(MANIFEST, **{field: value}) for value in values)
         with tempfile.TemporaryDirectory() as directory:
@@ -191,6 +208,17 @@ class CodexImportTests(unittest.TestCase):
                     path.write_bytes(raw)
                     with self.assertRaises(pack.PackError):
                         pack.import_pack(path)
+
+    def test_reports_json_syntax_separately_from_encoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pet.json"
+            path.write_text('{\n  "spritesheetPath": "C:\\Users\\pet\\spritesheet.webp"\n}',
+                            encoding="utf-8")
+            with self.assertRaisesRegex(pack.PackError, "Invalid JSON at line 2, column"):
+                pack.import_pack(path)
+            path.write_bytes(b"\xff")
+            with self.assertRaisesRegex(pack.PackError, "encoded as UTF-8"):
+                pack.import_pack(path)
 
     def test_rejects_traversal_absolute_paths_and_urls(self):
         paths = ["../spritesheet.png", "sub/spritesheet.png", "./spritesheet.png",
