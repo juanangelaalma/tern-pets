@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-pets"
 name = "Tern Pets"
-version = "0.1.0"
+version = "0.2.0"
 description = "A little life in your terminal."
 icon = "heart"
 host = "host.luau"

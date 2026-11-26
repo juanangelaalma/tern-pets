@@ -1,19 +1,22 @@
-.sf-image[data-role='tern-pets-pixel'],
-.sf-image[data-role='tern-pets-still'],
-.sf-image[data-role='tern-pets-motion'] {
+.sf-image[data-role='tern-pets-static-pixel'],
+.sf-image[data-role='tern-pets-still-pixel'],
+.sf-image[data-role='tern-pets-motion-pixel'] {
   image-rendering: pixelated;
 }
 
-.sf-image[data-role='tern-pets-still'] {
+.sf-image[data-role='tern-pets-still'],
+.sf-image[data-role='tern-pets-still-pixel'] {
   display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sf-image[data-role='tern-pets-motion'] {
+  .sf-image[data-role='tern-pets-motion'],
+  .sf-image[data-role='tern-pets-motion-pixel'] {
     display: none;
   }
 
-  .sf-image[data-role='tern-pets-still'] {
+  .sf-image[data-role='tern-pets-still'],
+  .sf-image[data-role='tern-pets-still-pixel'] {
     display: block;
   }
 }

@@ -2,6 +2,7 @@ local Jobs = {}
 
 local python = if tern.runtime.os == 'windows' then 'python' else 'python3'
 local cwd = tern.plugin.dir
+local generating = false
 
 local function launch(args, options, done)
 	local ok = pcall(tern.process.run, args, options, function(result)
@@ -19,7 +20,7 @@ local function launch(args, options, done)
 	end
 end
 
-local function packPath(path)
+local function packPath(action, path)
 	if type(path) ~= 'string' or #path == 0 or #path > 2048 or path:find('%c') then return nil end
 	if tern.runtime.os == 'windows' then
 		-- No device paths, UNC paths or alternate data streams.
@@ -27,21 +28,33 @@ local function packPath(path)
 	elseif path:sub(1, 1) ~= '/' then
 		return nil
 	end
-	return if path:lower():sub(-8) == '.ternpet' then path else nil
+	local lower = path:lower()
+	if lower:sub(-8) == '.ternpet' or (action == 'import' and lower:match('[/\\]pet%.json$')) then
+		return path
+	end
 end
 
 function Jobs.transfer(action, path, data, done)
-	path = packPath(path)
+	path = packPath(action, path)
 	if not path then
-		done(nil, 'Enter a full local path ending in .ternpet.')
+		done(nil, if action == 'import' then 'Enter the full local path to a .ternpet file or Codex pet.json.'
+			else 'Enter a full local path ending in .ternpet.')
 		return
-
 	end
-	launch({ python, '-B', 'tools/pack.py', action, path }, { cwd = cwd, stdin = data, timeout_ms = 15000 }, done)
+	launch({ python, '-B', 'tools/pack.py', action, path }, { cwd = cwd, stdin = data, timeout_ms = 60000 }, done)
 end
 function Jobs.generate(description, style, done)
+	if generating then
+		done(nil, 'A pet is already being generated. Wait for it to finish before starting another.')
+		return
+	end
 	local data = tern.json.encode({ description = description, style = style })
-	launch({ python, '-B', 'tools/generate.py' }, { cwd = cwd, stdin = data, timeout_ms = 150000 }, done)
+	generating = true
+	launch({ python, '-B', 'tools/generate.py' }, { cwd = cwd, stdin = data, timeout_ms = 1260000 },
+		function(text, message)
+			generating = false
+			done(text, message)
+		end)
 end
 
 return Jobs

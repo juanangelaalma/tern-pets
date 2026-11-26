@@ -1,0 +1,9 @@
+{
+  "name": "tern-pets-mochi-art",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Original vector-rigged Mochi production artwork; authoring only, not a plugin dependency.",
+  "scripts": { "render": "node source.mjs" },
+  "dependencies": { "sharp": "0.35.5" }
+}

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Portable Tern Pets schema-v1 packs (Python 3.10+, Pillow).
+"""Portable Tern Pets schema-v1/v2 packs (Python 3.10+, Pillow).
 
 Public API: normalize_pack(dict) -> dict, loads_pack(bytes | str) -> dict,
 dumps_pack(dict) -> bytes, import_pack(path) -> dict, export_pack(path, dict).
+Codex imports also accept an explicit pet.json beside spritesheet.webp or
+spritesheet.png. Version 2 requires description and all official Codex rows;
+its stills are PNG and its motions lossless animated WebP, at 192x208 pixels.
+Transport limits are 8 MiB for v1 and 15 MiB for v2; assets are at most 2 MiB.
 All APIs validate and sanitize embedded rasters; failures raise PackError.
 Only import/export touch files. No archive entries, URLs, or executable hooks
 are supported. Missing states are deliberately not synthesized.
@@ -25,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_PACK_BYTES = 8 * 1024 * 1024
+MAX_CODEX_PACK_BYTES = 15 * 1024 * 1024
 MAX_ASSET_BYTES = 2 * 1024 * 1024
 MAX_DIMENSION = 1024
 MAX_FRAME_PIXELS = 1024 * 1024
@@ -151,8 +156,9 @@ def _raster(encoded: Any, kind: str, pixels: list[int]) -> str:
 
 def _serialize(pack: dict[str, Any]) -> bytes:
     data = json.dumps(pack, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    if len(data) > MAX_PACK_BYTES:
-        raise PackError("The pack exceeds the 8 MiB size limit.")
+    limit = MAX_CODEX_PACK_BYTES if pack.get("schema_version") == 2 else MAX_PACK_BYTES
+    if len(data) > limit:
+        raise PackError(f"The pack exceeds the {limit // (1024 * 1024)} MiB size limit.")
     return data
 
 
@@ -165,6 +171,8 @@ def normalize_pack(manifest: dict[str, Any]) -> dict[str, Any]:
     IDs are 1..64 lowercase ASCII letters/digits/hyphens, beginning alphanumeric.
     GIF playback is normalized to infinite looping and 20..10,000 ms/frame.
     """
+    if type(manifest) is dict and type(manifest.get("schema_version")) is int and manifest["schema_version"] == 2:
+        return _normalize_codex(manifest)
     if type(manifest) is not dict or set(manifest) != FIELDS:
         raise PackError("The pack does not match schema version 1.")
     if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
@@ -195,6 +203,48 @@ def normalize_pack(manifest: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _normalize_codex(manifest: dict[str, Any]) -> dict[str, Any]:
+    from codex_atlas import normalize_images, validate_transport
+    if set(manifest) != FIELDS | {"description"}:
+        raise PackError("The pack does not match schema version 2.")
+    result = _codex_metadata(
+        identifier=manifest["id"], name=manifest["name"], description=manifest["description"],
+        author=manifest["author"], style=manifest["style"],
+    )
+    # Reject excessive transport size before decoding any embedded assets.
+    validate_transport(manifest["images"])
+    _serialize(manifest)
+    result["images"] = normalize_images(manifest["images"])
+    _serialize(result)
+    return result
+
+
+def _codex_metadata(*, identifier: Any, name: Any, description: Any,
+                    author: Any, style: Any) -> dict[str, Any]:
+    """Shared metadata checks for imported packs and trusted atlas encoding."""
+    if not isinstance(identifier, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier) is None:
+        raise PackError("The pack ID must be a short lowercase identifier.")
+    return {
+        "schema_version": 2, "id": identifier, "name": _text(name),
+        "author": _text(author), "style": _text(style), "description": _description(description),
+    }
+
+
+def _description(value: Any) -> str:
+    if (
+        not isinstance(value, str) or not 1 <= len(value) <= 280
+        or value != value.strip(" \t\r\n\v\f")
+        or any(
+            ord(char) < 32 or 127 <= ord(char) <= 159
+            or 0xD800 <= ord(char) <= 0xDFFF
+            or 0x202A <= ord(char) <= 0x202E or 0x2066 <= ord(char) <= 0x2069
+            for char in value
+        )
+    ):
+        raise PackError("The Codex description must be short plain text (1 to 280 characters).")
+    return value
+
+
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = {}
     for key, value in pairs:
@@ -208,27 +258,37 @@ def _invalid_constant(value: str) -> None:
     raise PackError("The pack must contain strict JSON.")
 
 
-def loads_pack(data: bytes | str) -> dict[str, Any]:
+def _parse_json(data: bytes | str) -> Any:
     """Read bounded strict UTF-8 JSON, rejecting duplicate fields and nonfinite values."""
     if not isinstance(data, (bytes, str)):
         raise PackError("The pack must contain UTF-8 JSON.")
     try:
         if isinstance(data, str):
             data = data.encode("utf-8")
-        if len(data) > MAX_PACK_BYTES:
-            raise PackError("The pack exceeds the 8 MiB size limit.")
+        if len(data) > MAX_CODEX_PACK_BYTES:
+            raise PackError("The pack exceeds the 15 MiB size limit.")
         manifest = json.loads(
             data.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_constant
         )
+        if len(data) > MAX_PACK_BYTES and not (
+            type(manifest) is dict and type(manifest.get("schema_version")) is int
+            and manifest["schema_version"] == 2
+        ):
+            raise PackError("The pack exceeds the 8 MiB size limit.")
     except (UnicodeError, ValueError, RecursionError) as error:
         if isinstance(error, PackError):
             raise
         raise PackError("The pack must contain valid UTF-8 JSON.") from None
-    return normalize_pack(manifest)
+    return manifest
+
+
+def loads_pack(data: bytes | str) -> dict[str, Any]:
+    """Read and normalize a bounded strict JSON portable pack."""
+    return normalize_pack(_parse_json(data))
 
 
 def dumps_pack(manifest: dict[str, Any]) -> bytes:
-    """Return normalized UTF-8 JSON, without a trailing newline (at most 8 MiB)."""
+    """Return normalized UTF-8 JSON (v1: at most 8 MiB; v2: at most 15 MiB)."""
     return _serialize(normalize_pack(manifest))
 
 
@@ -270,25 +330,53 @@ def _open_import(path: str | os.PathLike[str]) -> int:
             close(handle)
 
 
-def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Read a regular file without following a final-component symlink."""
+def _read_import(path: str | os.PathLike[str], limit: int = MAX_PACK_BYTES) -> bytes:
+    """Read a bounded regular file without following a final-component symlink."""
     descriptor = None
     try:
         descriptor = _open_import(path)
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise PackError("Choose a regular pack file.")
-        if info.st_size > MAX_PACK_BYTES:
-            raise PackError("The pack exceeds the 8 MiB size limit.")
+        if info.st_size > limit:
+            raise PackError("The imported file exceeds its size limit.")
         with os.fdopen(descriptor, "rb") as source:
             descriptor = None
-            data = source.read(MAX_PACK_BYTES + 1)
-        return loads_pack(data)
+            data = source.read(limit + 1)
+        if len(data) > limit:
+            raise PackError("The imported file exceeds its size limit.")
+        return data
     except OSError:
         raise PackError("The pack file could not be read.") from None
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+def import_pack(path: str | os.PathLike[str]) -> dict[str, Any]:
+    """Import a portable pack or an explicit local Codex pet.json manifest."""
+    path = Path(path)
+    data = _read_import(path, MAX_CODEX_PACK_BYTES)
+    if path.name.lower() != "pet.json":
+        return loads_pack(data)
+    manifest = _parse_json(data)
+    if type(manifest) is not dict or set(manifest) != {
+        "id", "displayName", "description", "spritesheetPath"
+    }:
+        raise PackError("The Codex pet.json does not match the official manifest.")
+    sheet = manifest["spritesheetPath"]
+    if not isinstance(sheet, str) or sheet not in ("spritesheet.webp", "spritesheet.png"):
+        raise PackError("Codex spritesheetPath must name the sibling spritesheet.webp or spritesheet.png.")
+    identifier = manifest["id"]
+    if not isinstance(identifier, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier) is None:
+        raise PackError("The pack ID must be a short lowercase identifier.")
+    name = _text(manifest["displayName"])
+    description = _description(manifest["description"])
+    from codex_atlas import atlas_to_pack
+    return atlas_to_pack(
+        _read_import(path.parent / sheet, MAX_CODEX_PACK_BYTES), identifier=identifier, name=name,
+        description=description,
+    )
 
 
 def export_pack(path: str | os.PathLike[str], manifest: dict[str, Any]) -> None:
@@ -333,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
             # Do not normalize twice; this result is already sanitized.
             sys.stdout.buffer.write(_serialize(import_pack(Path(args[1]))))
         else:
-            manifest = loads_pack(sys.stdin.buffer.read(MAX_PACK_BYTES + 1))
+            manifest = loads_pack(sys.stdin.buffer.read(MAX_CODEX_PACK_BYTES + 1))
             _create_pack(Path(args[1]), _serialize(manifest))
         return 0
     except (PackError, OSError, ValueError, RecursionError, MemoryError) as error:
@@ -343,4 +431,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Share exception types with the codec when this file is invoked as a CLI.
+    sys.modules["pack"] = sys.modules[__name__]
     raise SystemExit(main())

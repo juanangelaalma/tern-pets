@@ -18,27 +18,51 @@ python3 -m pip install -r plugin/tools/requirements.txt
 
 On Windows, use `python` instead of `python3`. Tern must be able to find that interpreter and Pillow in its own environment. Packs and generation are not available on iOS, where the SDK cannot start a helper process.
 
-- **Create new pet:** Set `OPENAI_API_KEY` in the environment that starts the Tern host/daemon, then restart the daemon if it was already running. Describe the pet, optionally choose a style, and select **Generate pet**. Preview the animations, adopt the result, or choose **Regenerate** to revise the input and try again. Each request may cost money. Only the description and style, plus fixed drawing instructions, are included in the image request. The key is used for authentication only. Terminal commands, output, files, and other environment variables are not included.
+- **Create new pet (optional):** Set `OPENAI_API_KEY` in the environment that starts the Tern host/daemon, then restart the daemon if it was already running. Choose a description and style, then select **Generate pet**. OpenAI receives that text and generates one canonical reference, then receives that generated image and a layout guide for each of the nine animation rows. This can take several minutes and incur up to ten image charges. Terminal commands, output, local files, and other environment variables are not sent.
 - **Export pet pack:** Enter a new, absolute local path ending in `.ternpet`. Export never overwrites a file.
-- **Import pet pack:** Enter the absolute local path of the pack, preview it, and adopt it. **Switch pet** cycles through Mochi and adopted custom pets. Once adopted, pets can be used offline without Python or an API key.
+- **Import pet pack:** Enter the absolute local path to a `.ternpet` file or a Codex `pet.json`. Keep the Codex manifest and its `spritesheet.webp` (or `spritesheet.png`) in the same folder. No provider or API key is needed, including for externally generated pets.
+- **Preview animations:** Step through the animations with Previous/Next or the arrow keys, and pause or play with **A**. You can do this before adoption or from an adopted pet’s companion pane. **Switch pet** cycles through Mochi and adopted pets. Once adopted, pets work offline without Python.
 
 Paths refer to the Tern host, including for remote sessions. Tern 0.9.33 does not expose a native file picker to the plugin. With the companion focused, use the keys shown next to controls; Enter submits and Escape backs out of an editor or pack flow.
 
 ## Pack format
 
-`.ternpet` is a single UTF-8 schema-v1 JSON document, not an archive or plugin. It contains `schema_version`, `id`, `name`, `author`, `style`, and `images`. Each state in `images` contains a base64-encoded PNG `still` and an optional animated GIF `motion`. The idle image is the preview and fallback. The format supports `idle` (required), `working`, `happy`, `sad`, `sleeping`, `greeting`, `thinking`, and `excited`.
+Both pack versions use self-contained UTF-8 JSON with embedded images, not archives or executable plugins.
 
-Imports reject unknown fields, duplicate keys, unsupported formats, and oversized images. The helper decodes and re-encodes all rasters, stripping metadata; there are no archive member paths, URLs, scripts, or executable hooks. Limits are 8 MiB per pack, 2 MiB per asset, 1024×1024 per frame, 64 frames per GIF, and 16,777,216 decoded pixels across the pack. The local library holds up to 40 custom pets.
+- **Version 1 (legacy):** Up to 8 MiB. Contains `schema_version`, `id`, `name`, `author`, `style`, and `images`. Each state has a PNG `still` and optional GIF `motion`. Idle is required; `working`, `happy`, `sad`, `sleeping`, `greeting`, `thinking`, and `excited` are optional. Existing packs and adopted pets still work.
+- **Version 2 (Codex):** Up to 15 MiB. Adds `description` and stores a PNG still and lossless animated WebP for each of the nine [official Codex rows](https://github.com/openai/skills/blob/main/skills/.curated/hatch-pet/references/animation-rows.md), in their original timing. The `1536×1872` atlas has eight columns and nine rows of `192×208` cells. Tern Pets crops the cells without resizing, quantizing color, or flattening alpha. The native companion uses the first idle frame for reduced motion.
+
+The [Codex manifest](https://github.com/openai/skills/blob/main/skills/.curated/hatch-pet/references/codex-pet-contract.md) points to a single sibling image, not a URL or an arbitrary path. Imports validate geometry, frame counts, used and transparent unused cells, and image limits; pack images are saved without metadata. Each embedded asset is capped at 2 MiB. Legacy packs also retain the `1024×1024` per-frame, 64-frame GIF, and 16,777,216 decoded-pixel limits. The local library holds up to 40 custom pets.
+
+## Visual QA and Mochi artwork
+
+Validate a Codex pet and write a contact sheet, nine playable WebP loops, and a timing report to a new directory:
+
+```sh
+python3 plugin/tools/pet_qa.py /path/to/pet.json --output-dir /path/to/pet-review
+```
+
+Review the sheet for identity, clipping, transparency, and direction; play the loops to check for size or baseline jumps. An atlas passing structural validation is not a substitute for watching it.
+
+Mochi is original full-color, vector-rigged artwork. Its [Codex package](assets/mochi) and [canonical character reference](assets/mochi/character.svg) are included. The bundled Tern copy is prebuilt; artwork authoring tools are not runtime dependencies. To regenerate it from the artwork source:
+
+```sh
+npm install --prefix assets/mochi
+npm run --prefix assets/mochi render
+python3 plugin/tools/pack.py import assets/mochi/pet.json > plugin/assets/mochi.ternpet
+```
 
 ## Architecture
 
 - `plugin/host.luau` owns the Tern Surface Protocol block, settings, and terminal reactions. It listens to Tern’s observed shell-integration events rather than intercepting keystrokes or wrapping commands. It uses pane IDs and exit statuses only. Activity is aggregated across shell panes on the same Tern host; a command already running when the plugin loads may not be observed.
-- Tern plays native GIF blobs; the plugin does not poll or send individual animation frames. Settings live in the host’s plugin data, separate from the install directory. Closing the pane keeps your pet and settings; use the palette to reopen it.
-- Generation uses the [OpenAI Images API](https://developers.openai.com/api/reference/resources/images/methods/generate) to produce one transparent character. The local Pillow pipeline animates that same sprite in every state, so its colors and identity stay consistent. The provider adapter is separate from the pack format and runtime.
+- The installed Tern 0.9.33 SDK renders animated WebP and GIF blobs, but exposes no source rectangle or sprite-atlas playback API on native images. On import, the Pillow adapter crops the atlas and packages one lossless WebP loop per row. Tern plays them directly, with no plugin frame timer. The companion maps shell work, success, failure, and greeting to Codex `running`, `jumping`, `failed`, and `waving`. Inactivity holds idle still; every row is available in the preview.
+- The optional [OpenAI Images API](https://developers.openai.com/api/reference/resources/images/) provider is separate from the pack and runtime. All nine pose-strip requests use the same canonical character image. The local pipeline uses the same frame size and baseline across rows, rejects unusable strips instead of fabricating poses, and validates the resulting atlas.
 - The installed SDK types (`tern plugin types DIR`) are authoritative for supported APIs. The implementation follows the official [longrun example](https://github.com/stencil-hq/tern-sdk/tree/main/plugins/examples/longrun) for host hooks and retained block render contexts, and the official [native image reference](https://docs.stencil.so/tern/elements/data.html#image) for blob rendering.
 
 ## Verification and platform notes
 
-The native companion, shell reactions, customization, pack sharing, and restart persistence were exercised on Tern 0.9.33 for Windows. Generation’s local animation pipeline and provider request handling were verified without a live OpenAI key. Other Tern builds and hosts have not been verified.
+On Windows Tern 0.9.33, we exercised native WebP timing, reduced motion, animation previews, shell reactions, Codex and legacy imports, and v2 export. Mochi passed the official hatch-pet atlas and frame validators. The optional generator was tested offline for reference reuse and request handling; no live paid OpenAI request was made.
+
+Run the format regression tests with `python3 -m unittest discover -s tests`.
 
 Distributed under the [MIT License](LICENSE).

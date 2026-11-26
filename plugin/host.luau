@@ -10,6 +10,7 @@ local labels = {
 	idle = 'Taking a breather', working = 'Working alongside you', happy = 'Nicely done!',
 	sad = 'That did not go as planned', sleeping = 'Resting until you return', greeting = 'Hello, friend!',
 }
+local codexMoods = { working = 'running', happy = 'jumping', sad = 'failed', sleeping = 'idle', greeting = 'waving' }
 local blocks = {}
 local activity = Activity.new(tern.now())
 local tick = nil
@@ -101,30 +102,42 @@ local function reaction()
 end
 
 -- Blob IDs belong to a block. Cache both formats once, not on every render.
-local function image(state, cx, pack, mood, size, animated)
-	local animation = pack.animations[mood] or pack.animations.idle
+local function image(state, cx, pack, mood, size, animated, previewLabel)
+	local row = if pack.codex and not previewLabel then codexMoods[mood] or mood else mood
+	local animation = pack.animations[row] or pack.animations.idle
+	if pack.codex and mood == 'sleeping' then animated = false end
 	local cache = state.blobs[pack]
 	if not cache then
 		cache = {}
 		state.blobs = { [pack] = cache }
 	end
-	local blobs = cache[animation]
-	if not blobs then
-		blobs = { still = cx:blob(animation.still, 'image/png') }
-		cache[animation] = blobs
+	local function blob(asset, kind)
+		local blobs = cache[asset]
+		if not blobs then
+			blobs = {}
+			cache[asset] = blobs
+		end
+		if not blobs[kind] then
+			local mime = if kind == 'still' then 'image/png' elseif pack.codex then 'image/webp' else 'image/gif'
+			blobs[kind] = cx:blob(asset[kind], mime)
+		end
+		return blobs[kind]
 	end
-	local alt = petName(pack) .. ' — ' .. (labels[mood] or mood)
-	local function node(blob, role, key)
-		return ui.node('image', { key = key, blob = blob, w = size, h = size, alt = alt, role = role })
-	end
-	if animated and animation.motion then
-		if not blobs.motion then blobs.motion = cx:blob(animation.motion, 'image/gif') end
-		return ui.col({
-			node(blobs.still, 'tern-pets-still', 'pet-still'),
-			node(blobs.motion, 'tern-pets-motion', 'pet-motion'),
+	local alt = petName(pack) .. ' — ' .. (previewLabel or labels[mood] or mood)
+	local function node(asset, kind, role, key)
+		return ui.node('image', {
+			key = key, blob = blob(asset, kind), w = size, h = if pack.codex then math.round(size * 208 / 192) else size,
+			alt = alt, role = role .. (if pack.codex then '' else '-pixel'),
 		})
 	end
-	return node(blobs.still, 'tern-pets-pixel', 'pet-still')
+	local still = if pack.codex and not previewLabel then pack.animations.idle else animation
+	if animated and animation.motion then
+		return ui.col({
+			node(still, 'still', 'tern-pets-still', 'pet-still'),
+			node(animation, 'motion', 'tern-pets-motion', 'pet-motion'),
+		})
+	end
+	return node(still, 'still', 'tern-pets-static', 'pet-still')
 end
 
 local function nameInput(state)
@@ -179,6 +192,7 @@ local function mainView(state, cx)
 		table.insert(nodes, button('Create new pet', 'generate', { keys = { 'g' } }))
 		table.insert(nodes, button('Import pet pack', 'import', { keys = { 'i' } }))
 		table.insert(nodes, button('Export pet pack', 'export', { keys = { 'e' } }))
+		table.insert(nodes, button('Preview animations', 'preview', { keys = { 'v' } }))
 	end
 	if state.error then table.insert(nodes, ui.text(ui.span(state.error, 'error'))) end
 	return { main = ui.col(nodes) }
@@ -236,8 +250,8 @@ local function action(state, ev)
 	elseif ev.act == 'cancel-name' then state.renaming = false; state.error = nil
 	elseif ev.act == 'size' then persist(state, { size = sizeOrder[prefs.size] })
 	elseif ev.act == 'switch' then switchPet(state)
-	elseif ev.act == 'import' or ev.act == 'export' or ev.act == 'generate' then
-		state.flow = Flows.open(ev.act)
+	elseif ev.act == 'import' or ev.act == 'export' or ev.act == 'generate' or ev.act == 'preview' then
+		state.flow = Flows.open(ev.act, if ev.act == 'preview' then active else nil, prefs.animations)
 	elseif ev.ev == 'change' and (ev.name == 'animations' or ev.name == 'reactions') and type(ev.checked) == 'boolean' then
 		persist(state, { [ev.name] = ev.checked })
 	end
@@ -271,7 +285,7 @@ local function event(state, ev, cx)
 	end
 end
 
-local shortcuts = { r = 'rename', s = 'size', p = 'switch', g = 'generate', i = 'import', e = 'export' }
+local shortcuts = { r = 'rename', s = 'size', p = 'switch', g = 'generate', i = 'import', e = 'export', v = 'preview' }
 local function key(state, pressed, cx)
 	if state.flow then return Flows.key(state.flow, pressed, cx, flowHooks(state, cx)) end
 	if pressed.name == 'escape' and state.renaming then state.renaming = false; state.error = nil; return true end
@@ -302,8 +316,8 @@ tern.block.define('companion', {
 	end,
 	view = function(state, cx)
 		if state.flow then
-			return Flows.view(state.flow, function(pack, mood, size)
-				return image(state, cx, pack, mood, size, prefs.animations)
+			return Flows.view(state.flow, function(pack, mood, size, animated, label)
+				return image(state, cx, pack, mood, size, animated, label)
 			end)
 		end
 		return if prefs.adopted then mainView(state, cx) else adoptionView(state, cx)

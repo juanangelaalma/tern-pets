@@ -2,3 +2,5 @@ __pycache__/
 .venv/
 /plugin/tern.d.luau
 /target/
+/assets/mochi/node_modules/
+/assets/mochi/qa/

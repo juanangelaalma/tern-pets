@@ -1,10 +1,9 @@
-local builtin = require('./builtin')
-
-local Library = { builtin = builtin }
-local MAX_PACK = 8 * 1024 * 1024
+local Library = {}
+local MAX_PACK = 15 * 1024 * 1024 -- Python v2 ceiling; Tern captures up to 16 MiB.
 local MAX_PETS = 40
 local INDEX_KEY = 'pet-library-v1'
 local folder = tern.plugin.data .. '/pets'
+local builtinPath = tern.plugin.dir .. '/assets/mochi.ternpet'
 
 local function index()
 	return tern.kv.get(INDEX_KEY) or {}
@@ -29,8 +28,18 @@ local function unpackPet(key, pack)
 			motion = if image.motion then tern.base64.decode(image.motion) else nil,
 		}
 	end
-	return { id = key, name = pack.name, style = pack.style, animations = animations }
+	return {
+		id = key, name = pack.name, style = pack.style, description = pack.description,
+		codex = pack.schema_version == 2, animations = animations,
+	}
 end
+
+local function readBuiltin()
+	return tern.json.decode(tern.fs.read(builtinPath, MAX_PACK))
+end
+
+local builtin = unpackPet('builtin', readBuiltin())
+Library.builtin = builtin
 
 function Library.list()
 	local pets = { { id = builtin.id, name = builtin.name } }
@@ -81,19 +90,8 @@ function Library.store(text, pet)
 end
 
 function Library.export(key, name)
-	local pack
-	if key == builtin.id then
-		local images = {}
-		for state, image in builtin.animations do
-			images[state] = {
-				still = tern.base64.encode(image.still),
-				motion = if image.motion then tern.base64.encode(image.motion) else nil,
-			}
-		end
-		pack = { schema_version = 1, id = 'mochi', name = builtin.name, author = 'Tern Pets', style = 'Pixel art', images = images }
-	else
-		pack = read(key)
-	end
+	local pack = if key == builtin.id then readBuiltin() else read(key)
+	if key == builtin.id then pack.author, pack.style = 'Tern Pets', 'Soft illustration' end
 	pack.name = name
 	return tern.json.encode(pack)
 end

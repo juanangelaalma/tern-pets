@@ -1,29 +1,39 @@
 #!/usr/bin/env python3
-"""Generate one transparent character, then animate that same sprite locally.
+"""Opt-in canonical-reference generation of all nine official Codex pose strips.
 
-stdin: {"description": "...", "style": "From description"}; stdout: schema-v1
-pack JSON. build_pack(png_bytes, style) is the network-free entry point.
+generate_pack accepts injectable providers for offline orchestration tests.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
-import math
 import sys
 import warnings
 
-from pack import PackError, dumps_pack
+from codex_atlas import ATLAS_SIZE, CELL_SIZE, ROWS, atlas_to_pack
+from pack import PackError
 
 STYLES = ("From description", "Pixel art", "Soft illustration", "Paper cutout")
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_DIMENSION = 2048
 MAX_REQUEST_BYTES = 32 * 1024
-STATES = ("idle", "working", "happy", "sad", "sleeping", "greeting")
-SIZE = 192
-FRAME_COUNT = 12
+STRIP_SIZE = (1536, 1024)
+VIEW_TOP = 608
+BASELINE = 800
+_ACTIONS = {
+    "idle": "Calm breathing and blinking, subtle low-distraction loop.",
+    "running-right": "Locomotion facing and moving right; distinct successive gait poses.",
+    "running-left": "Locomotion facing and moving left; distinct successive gait poses.",
+    "waving": "Greeting: resting gesture, raise hand or equivalent, wave, return.",
+    "jumping": "Anticipation, lift, airborne peak, descent, grounded settle. Preserve jump height.",
+    "failed": "An error reaction: surprised, then sad or deflated, recovering gently.",
+    "waiting": "Expectant asking pose, awaiting user approval, help, or input.",
+    "running": "Focused task work: thinking, scanning, typing, effortful concentration. "
+               "NOT locomotion: no jogging, sprinting, raised knees, long steps or pumping arms.",
+    "review": "Focused inspecting and thinking, looking closely, then considering.",
+}
 
 
 def _style(style: str) -> str:
@@ -32,184 +42,201 @@ def _style(style: str) -> str:
     return style
 
 
-def _sprite(raw_png: bytes, pixel_art: bool):
+def _description(description: str) -> str:
+    if not isinstance(description, str) or not description.strip() or len(description) > 4000:
+        raise PackError("Describe the pet using 1 to 4000 characters.")
+    return description.strip()
+
+
+def _decode(raw_png: bytes):
+    """Bound decoding before allocation; require a single actual PNG."""
     try:
         from PIL import Image, UnidentifiedImageError
     except ImportError:
         raise PackError("Install the pack helper's Pillow dependency first.") from None
-
     if not isinstance(raw_png, bytes) or not raw_png or len(raw_png) >= MAX_SOURCE_BYTES:
-        raise PackError("The generated PNG must be smaller than 8 MiB. Regenerate the pet.")
+        raise PackError("The generated PNG must be smaller than 8 MiB.")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw_png), formats=["PNG"]) as source:
                 width, height = source.size
-                if (width < 1 or height < 1 or width > MAX_SOURCE_DIMENSION
-                        or height > MAX_SOURCE_DIMENSION
-                        or width * height > MAX_SOURCE_DIMENSION ** 2):
-                    raise PackError("The generated PNG must be at most 2048 by 2048 pixels. Regenerate the pet.")
-                if getattr(source, "is_animated", False):
-                    raise PackError("Generate a single still PNG, not an animated image. Regenerate the pet.")
+                if not (1 <= width <= MAX_SOURCE_DIMENSION and 1 <= height <= MAX_SOURCE_DIMENSION):
+                    raise PackError("The generated PNG must be at most 2048 by 2048 pixels.")
+                if getattr(source, "n_frames", 1) != 1:
+                    raise PackError("Generate a single PNG, not an animated image.")
                 source.load()
-                rgba = source.convert("RGBA")
-        alpha = rgba.getchannel("A")
-        histogram = alpha.histogram()
-        count = width * height
-        visible = sum(histogram[32:])
-        transparent = sum(histogram[:16])
-        border = (sum(alpha.crop((0, 0, width, 1)).histogram()[:16])
-                  + sum(alpha.crop((0, height - 1, width, height)).histogram()[:16])
-                  + sum(alpha.crop((0, 0, 1, height)).histogram()[:16])
-                  + sum(alpha.crop((width - 1, 0, width, height)).histogram()[:16]))
-        if visible < max(16, count // 200):
-            raise PackError("The generated character is empty or almost invisible. Regenerate with a clearly visible character.")
-        if transparent < max(1, count // 50) or border < width + height:
-            raise PackError("The generated image has an opaque background. Regenerate with a transparent background and space around the character.")
-        # Ignore nearly invisible fringe pixels when finding the one shared crop.
-        bounds = alpha.point(lambda value: 255 if value >= 32 else 0).getbbox()
-        cropped = rgba.crop(bounds)
-        sampling = Image.Resampling.NEAREST if pixel_art else Image.Resampling.LANCZOS
-        cropped.thumbnail((126, 132), sampling)
-        return cropped
+                return source.convert("RGBA")
     except PackError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError,
             OverflowError, Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise PackError("The generated image is not a readable PNG. Regenerate the pet.") from None
+        raise PackError("The generated image is not a readable PNG.") from None
 
 
-def _effects(canvas, state: str, phase: float) -> None:
-    from PIL import ImageDraw
-
-    draw = ImageDraw.Draw(canvas)
-    ink = (65, 83, 112, 255)
-    gold = (236, 172, 55, 255)
-    if state == "working":
-        # A small activity indicator sits beside, never over, the character.
-        for index in range(3):
-            height = 5 + int(11 * (0.5 + 0.5 * math.sin(phase + index * 1.6)))
-            x = 157 + index * 7
-            draw.rounded_rectangle((x, 151 - height, x + 4, 151), radius=2, fill=ink)
-    elif state in ("happy", "greeting"):
-        x, y = (155, 45) if state == "happy" else (159, 62)
-        radius = 4 + round(2 * (1 + math.sin(phase)))
-        draw.line((x - radius, y, x + radius, y), fill=gold, width=2)
-        draw.line((x, y - radius, x, y + radius), fill=gold, width=2)
-        if state == "greeting":
-            draw.arc((143, 77, 165, 104), 285, 65, fill=ink, width=2)
-            draw.arc((148, 72, 173, 109), 285, 65, fill=ink, width=2)
-    elif state == "sad":
-        y = 72 + round(8 * (phase / (2 * math.pi)))
-        blue = (87, 157, 207, 240)
-        draw.polygon(((153, y - 6), (149, y + 2), (157, y + 2)), fill=blue)
-        draw.ellipse((149, y - 1, 157, y + 7), fill=blue)
-    elif state == "sleeping":
-        # Draw Z shapes explicitly so installed fonts cannot affect the pack.
-        rise = round(5 * math.sin(phase))
-        for x, y, size in ((143, 75 + rise, 7), (156, 58 + rise, 10)):
-            draw.line((x, y, x + size, y, x, y + size, x + size, y + size), fill=ink, width=2)
+def _bounds(image):
+    """Reject missing, opaque and clipped artwork before any scaling."""
+    with image.getchannel("A") as alpha:
+        histogram = alpha.histogram()
+        count = image.width * image.height
+        if sum(histogram[32:]) < max(50, count // 2000):
+            raise PackError("A generated pose is missing or almost invisible.")
+        if sum(histogram[:16]) < count // 20:
+            raise PackError("The generated artwork has an opaque background; transparency is required.")
+        with alpha.point(lambda value: 255 if value >= 16 else 0) as mask:
+            bounds = mask.getbbox()
+        if bounds is None:
+            raise PackError("A generated pose is missing.")
+        left, top, right, bottom = bounds
+        if left < 2 or top < 2 or right > image.width - 2 or bottom > image.height - 2:
+            raise PackError("A generated pose is clipped at a slot edge; regenerate with clear margins.")
+        return bounds
 
 
-def _frame(sprite, state: str, index: int, pixel_art: bool):
-    from PIL import Image
-
-    phase = 2 * math.pi * index / FRAME_COUNT
-    wave = math.sin(phase)
-    sx, sy, angle, dx, dy = 1.0, 1.0, 0.0, 0, 0
-    if state == "idle":
-        sy = 1 + 0.018 * wave
-        dy = -round(2 * wave)
-    elif state == "working":
-        angle = 3 * math.sin(phase * 2)
-        dy = -round(2 * abs(math.sin(phase * 2)))
-    elif state == "happy":
-        jump = max(0, wave)
-        sx, sy = 1 - 0.04 * jump, 1 + 0.04 * jump
-        dy = -round(17 * jump)
-        angle = 5 * wave
-    elif state == "sad":
-        sx, sy, angle = 1.04, 0.91 + 0.01 * wave, -7
-        dy = 3
-    elif state == "sleeping":
-        sx, sy, angle = 1.08 + 0.015 * wave, 0.79 + 0.025 * wave, 10
-        dy = 5
-    elif state == "greeting":
-        angle = 12 * wave
-        dx = round(5 * wave)
-        dy = -round(4 * abs(wave))
-    resize = Image.Resampling.NEAREST if pixel_art else Image.Resampling.LANCZOS
-    rotate = Image.Resampling.NEAREST if pixel_art else Image.Resampling.BICUBIC
-    pose = sprite.resize((max(1, round(sprite.width * sx)), max(1, round(sprite.height * sy))), resize)
-    pose = pose.rotate(angle, resample=rotate, expand=True)
-    canvas = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    canvas.alpha_composite(pose, ((SIZE - pose.width) // 2 + dx, 166 - pose.height + dy))
-    _effects(canvas, state, phase)
-    return canvas
+def _clean(image) -> None:
+    # Remove hidden RGB, not antialiasing or the full-color alpha channel.
+    with image.getchannel("A") as alpha:
+        with alpha.point(lambda value: 255 if value == 0 else 0) as mask:
+            image.paste((0, 0, 0, 0), mask=mask)
+    image.info.clear()
 
 
-def _png(frame) -> str:
+def _png(image) -> bytes:
     with io.BytesIO() as output:
-        frame.save(output, format="PNG")
-        return base64.b64encode(output.getvalue()).decode("ascii")
+        image.save(output, format="PNG")
+        return output.getvalue()
 
 
-def _gif(frames, duration: int, pixel_art: bool) -> str:
+def _canonical(raw_png: bytes) -> bytes:
+    with _decode(raw_png) as image:
+        _bounds(image)
+        _clean(image)
+        # One bounded metadata-free reference, reused byte-for-byte for all edits.
+        reference = _png(image)
+    if len(reference) >= MAX_SOURCE_BYTES:
+        raise PackError("The canonical reference PNG must be smaller than 8 MiB.")
+    return reference
+
+
+def _slot(index: int, count: int) -> tuple[int, int, int]:
+    left = index * STRIP_SIZE[0] // count
+    right = (index + 1) * STRIP_SIZE[0] // count
+    return left, right, (left + right - CELL_SIZE[0]) // 2
+
+
+def layout_guide(state: str) -> bytes:
+    """Return a local geometric guide only; this is never used as pet artwork."""
+    from PIL import Image, ImageDraw
+
+    count = len(ROWS[state])
+    with Image.new("RGBA", STRIP_SIZE, (255, 255, 255, 255)) as image:
+        draw = ImageDraw.Draw(image)
+        for index in range(count):
+            _, _, left = _slot(index, count)
+            right = left + CELL_SIZE[0]
+            draw.rectangle((left + 8, VIEW_TOP + 8, right - 9, VIEW_TOP + CELL_SIZE[1] - 9),
+                           outline=(50, 105, 180, 255), width=3)
+            draw.line((left + 8, BASELINE, right - 9, BASELINE), fill=(200, 80, 80, 255), width=3)
+        return _png(image)
+
+
+def _prompt(state: str, style: str) -> str:
+    count = len(ROWS[state])
+    return (
+        f"Create a transparent horizontal animation pose strip for state {state!r}. "
+        "Image 1 is the canonical character: preserve its identity, colors, face, clothing, "
+        "proportions, materials and visual style exactly. Image 2 is ONLY a layout guide, "
+        "not artwork to reproduce. Output a 1536x1024 transparent PNG. "
+        f"Exactly {count} complete poses, one centered in each equal-width slot, ordered left to right. "
+        "Use the same camera and scale in every slot. Keep each pose within the blue box, "
+        "about 140 pixels tall at rest and no wider than 160 pixels. The red line at y=800 is the ground. "
+        "Do not draw the guides, lines, boxes, shadows, scenery, text, labels or any detached effects. "
+        "Feet rest on the baseline except intentional airborne jumping; do not recenter airborne poses. "
+        "Make visibly different genuine drawn poses, not copies or translations of one still. "
+        "Keep first and last poses loop-compatible. "
+        f"Action: {_ACTIONS[state]} Visual style: {style}. "
+        f"Frame durations in milliseconds: {', '.join(map(str, ROWS[state]))}."
+    )
+
+
+def _paste_row(atlas, raw_png: bytes, state: str, row: int) -> None:
+    from PIL import ImageChops
+
+    width, height = CELL_SIZE
+    count = len(ROWS[state])
+    first = None
+    moving = False
+    try:
+        with _decode(raw_png) as strip:
+            if strip.size != STRIP_SIZE:
+                raise PackError("The pose strip must be exactly 1536 by 1024 pixels.")
+            for index in range(count):
+                left, right, view = _slot(index, count)
+                with strip.crop((left, 0, right, strip.height)) as slot:
+                    x = view - left
+                    box = (x, VIEW_TOP, x + width, VIEW_TOP + height)
+                    _bounds(slot)
+                    left_edge, top, right_edge, bottom = slot.getbbox()
+                    if left_edge < x + 2 or right_edge > x + width - 2 or top < VIEW_TOP + 2 or bottom > box[3] - 2:
+                        raise PackError("A generated pose extends outside its guide frame.")
+                    with slot.crop(box) as frame:
+                        _clean(frame)
+                        if first is None:
+                            first = frame.copy()
+                        elif not moving:
+                            with ImageChops.difference(first, frame) as delta:
+                                for channel in "RGBA":
+                                    with delta.getchannel(channel) as values:
+                                        if sum(values.histogram()[12:]) >= 32:
+                                            moving = True
+                                            break
+                        atlas.paste(frame, (index * width, row * height))
+        if not moving:
+            raise PackError("The pose strip is static; distinct drawn animation poses are required.")
+    finally:
+        if first is not None:
+            first.close()
+
+
+def _summary(description: str) -> str:
+    clean = "".join(c for c in description if not (
+        ord(c) < 32 or 127 <= ord(c) <= 159 or 0xD800 <= ord(c) <= 0xDFFF
+        or 0x202A <= ord(c) <= 0x202E or 0x2066 <= ord(c) <= 0x2069
+    ))
+    return clean[:280].strip() or "A custom companion."
+
+
+def generate_pack(description: str, style: str, *, generate_image=None, edit_image=None) -> dict:
+    """At most ten paid calls, no retries; injectable callbacks need no credentials.
+
+    generate_image(description, style) -> PNG bytes.
+    edit_image(canonical_png, layout_guide_png, prompt) -> strip PNG bytes.
+    Every edit receives the exact same sanitized canonical reference.
+    """
+    description, style = _description(description), _style(style)
+    if generate_image is None or edit_image is None:
+        from openai_image import generate_image as online_generate, edit_image as online_edit
+        generate_image = generate_image or online_generate
+        edit_image = edit_image or online_edit
+    try:
+        reference = _canonical(generate_image(description, style))
+    except PackError as error:
+        raise PackError(f"Canonical character: {error}") from None
     from PIL import Image
 
-    # Reserve index 255 explicitly: palette quantization alone loses alpha.
-    # All frames use disposal=2 so transparent pixels erase previous poses.
-    palette_frames = []
-    dither = Image.Dither.NONE if pixel_art else Image.Dither.FLOYDSTEINBERG
-    for frame in frames:
-        indexed = frame.convert("RGB").quantize(colors=255, dither=dither)
-        indexed.putpalette((indexed.getpalette() + [0] * 768)[:768])
-        mask = frame.getchannel("A").point(lambda alpha: 255 if alpha < 128 else 0)
-        indexed.paste(255, mask=mask)
-        indexed.info["transparency"] = 255
-        palette_frames.append(indexed)
-    try:
-        with io.BytesIO() as output:
-            palette_frames[0].save(
-                output, format="GIF", save_all=True, append_images=palette_frames[1:],
-                duration=duration, loop=0, disposal=2, transparency=255,
-                background=255, optimize=False,
-            )
-            return base64.b64encode(output.getvalue()).decode("ascii")
-    finally:
-        for frame in palette_frames:
-            frame.close()
-
-
-def build_pack(raw_png: bytes, style: str) -> dict:
-    """Build and validate a complete pack offline from one transparent PNG."""
-    style = _style(style)
-    pixel_art = style == "Pixel art"
-    sprite = _sprite(raw_png, pixel_art)
-    durations = {"idle": 140, "working": 85, "happy": 75, "sad": 180,
-                 "sleeping": 230, "greeting": 95}
-    images = {}
-    try:
-        for state in STATES:
-            frames = [_frame(sprite, state, index, pixel_art) for index in range(FRAME_COUNT)]
+    digest = hashlib.sha256(reference)
+    with Image.new("RGBA", ATLAS_SIZE) as atlas:
+        for row, state in enumerate(ROWS):
             try:
-                images[state] = {"still": _png(frames[0]),
-                                 "motion": _gif(frames, durations[state], pixel_art)}
-            finally:
-                for frame in frames:
-                    frame.close()
-    finally:
-        sprite.close()
-    manifest = {
-        "schema_version": 1,
-        "id": "generated-" + hashlib.sha256(raw_png).hexdigest()[:24],
-        "name": "New pet",
-        "author": "Generated with OpenAI",
-        "style": style,
-        "images": images,
-    }
-    # Always return the validator's sanitized assets, not our original encodings.
-    return json.loads(dumps_pack(manifest))
+                raw = edit_image(reference, layout_guide(state), _prompt(state, style))
+                _paste_row(atlas, raw, state, row)
+                digest.update(raw)
+            except PackError as error:
+                raise PackError(f"{state}: {error} Generation stopped; no automatic retry was made.") from None
+        return atlas_to_pack(
+            atlas, identifier="generated-" + digest.hexdigest()[:24], name="New pet",
+            description=_summary(description), author="Generated with OpenAI", style=style,
+        )
 
 
 def _request() -> tuple[str, str]:
@@ -231,10 +258,7 @@ def _request() -> tuple[str, str]:
         raise PackError("Send a JSON object containing description and style.") from None
     if type(request) is not dict or set(request) != {"description", "style"}:
         raise PackError("Send a JSON object containing only description and style.")
-    description = request["description"]
-    if not isinstance(description, str) or not description.strip() or len(description) > 4000:
-        raise PackError("Describe the pet using 1 to 4000 characters.")
-    return description.strip(), _style(request["style"])
+    return _description(request["description"]), _style(request["style"])
 
 
 def main() -> int:
@@ -242,10 +266,7 @@ def main() -> int:
         if len(sys.argv) != 1:
             raise PackError("Send the generation request as JSON on stdin; no arguments are supported.")
         description, style = _request()
-        # Import only for the online CLI. Offline build_pack never loads credentials.
-        from openai_image import generate_image
-
-        manifest = build_pack(generate_image(description, style), style)
+        manifest = generate_pack(description, style)
         sys.stdout.buffer.write(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         return 0
     except PackError as error:

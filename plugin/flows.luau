@@ -4,8 +4,11 @@ local Text = require('./textfield')
 local ui = tern.ui
 
 local Flows = {}
-local titles = { import = 'Import pet pack', export = 'Export pet pack', generate = 'Create new pet' }
+local titles = { import = 'Import pet pack', export = 'Export pet pack', generate = 'Create new pet', preview = 'Preview animations' }
 local styles = { 'From description', 'Pixel art', 'Soft illustration', 'Paper cutout' }
+local legacyStates = { 'idle', 'working', 'happy', 'sad', 'sleeping', 'greeting', 'thinking', 'excited' }
+local codexStates = { 'idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review' }
+local stateNames = { ['running-right'] = 'Run right', ['running-left'] = 'Run left', running = 'Working' }
 
 local function button(label, act, props)
 	props = props or {}
@@ -23,29 +26,54 @@ local function input(flow, label, placeholder)
 	})
 end
 
-function Flows.open(mode)
-	return { mode = mode, text = '', cursor = 0, style = 1 }
+local function setPreview(flow, pet)
+	local samples = {}
+	for _, state in if pet.codex then codexStates else legacyStates do
+		if pet.animations[state] then table.insert(samples, state) end
+	end
+	flow.preview, flow.samples, flow.sample = pet, samples, 1
+end
+
+function Flows.open(mode, pet, animated)
+	local flow = { mode = mode, text = '', cursor = 0, style = 1, animated = animated }
+	if pet then setPreview(flow, pet) end
+	return flow
 end
 
 function Flows.view(flow, image)
 	local nodes = { ui.text(ui.span(titles[flow.mode], 'title')) }
 	if flow.preview then
 		local sample = flow.samples[flow.sample]
-		table.insert(nodes, image(flow.preview, sample, 128))
+		local label = stateNames[sample] or (sample:sub(1, 1):upper() .. sample:sub(2))
+		local showMotion = flow.preview.animations[sample].motion ~= nil
+		table.insert(nodes, image(flow.preview, sample, 144, flow.animated, label))
 		table.insert(nodes, ui.text(ui.span(flow.preview.name, 'strong')))
-		table.insert(nodes, ui.text('Preview: ' .. sample:sub(1, 1):upper() .. sample:sub(2)))
-		if #flow.samples > 1 then
-			table.insert(nodes, button('Next animation', 'flow-sample', { keys = { 'right' } }))
+		if flow.preview.description and flow.preview.description ~= '' then
+			table.insert(nodes, ui.text(flow.preview.description))
 		end
-		table.insert(nodes, button('Adopt pet', 'flow-adopt', { variant = 'primary', keys = { 'enter' } }))
+		table.insert(nodes, ui.text(string.format('%s · %d of %d', label, flow.sample, #flow.samples)))
+		if #flow.samples > 1 then
+			table.insert(nodes, button('Previous', 'flow-previous', { keys = { 'left' } }))
+			table.insert(nodes, button('Next', 'flow-next', { keys = { 'right' } }))
+		end
+		if showMotion then
+			table.insert(nodes, button(if flow.animated then 'Pause' else 'Play',
+				'flow-play', { keys = { 'a' } }))
+		end
+		if flow.mode ~= 'preview' then
+			table.insert(nodes, button('Adopt pet', 'flow-adopt', { variant = 'primary', keys = { 'enter' } }))
+		end
 		if flow.mode == 'generate' then
 			table.insert(nodes, button('Regenerate', 'flow-regenerate', { keys = { 'r' } }))
 		end
 	else
 		if flow.mode == 'generate' then
-			table.insert(nodes, ui.text('Only your description and style are sent to OpenAI. Each generation may incur a charge.'))
+			table.insert(nodes, ui.text('OpenAI generates a reference image, then uses it to draw nine animations. This can take several minutes and may incur up to ten image charges.'))
 			table.insert(nodes, input(flow, 'Describe your pet', 'A sleepy orange cat with a wizard hat'))
 			table.insert(nodes, button('Style: ' .. styles[flow.style], 'flow-style', { disabled = flow.busy, keys = { 'alt', 's' } }))
+		elseif flow.mode == 'import' then
+			table.insert(nodes, ui.text('Enter the full path to a .ternpet file or a Codex pet.json with its spritesheet alongside it.'))
+			table.insert(nodes, input(flow, 'Pet pack path', 'Full path to .ternpet or pet.json'))
 		else
 			table.insert(nodes, ui.text('Enter a full local path ending in .ternpet.'))
 			table.insert(nodes, input(flow, 'Pack file', 'Full path to .ternpet file'))
@@ -54,21 +82,9 @@ function Flows.view(flow, image)
 			{ variant = 'primary', busy = flow.busy, keys = { 'enter' } }))
 	end
 	if flow.error then table.insert(nodes, ui.text(ui.span(flow.error, 'error'))) end
-	table.insert(nodes, button(if flow.busy then 'Back (request continues)' else 'Back to companion',
+	table.insert(nodes, button(if flow.busy then 'Back (request continues)' else 'Back',
 		'flow-back', { variant = 'quiet', keys = { 'esc' } }))
 	return { main = ui.col(nodes) }
-end
-
-local function preview(flow, text)
-	flow.preview = Library.preview(text)
-	flow.pack = text
-	flow.sample = 1
-	flow.samples = {}
-	for _, state in { 'idle', 'working', 'happy', 'sad', 'sleeping', 'greeting', 'thinking', 'excited' } do
-		if flow.preview.animations[state] then
-			table.insert(flow.samples, state)
-		end
-	end
 end
 
 local function submit(flow, cx, hooks)
@@ -91,7 +107,11 @@ local function submit(flow, cx, hooks)
 		if message then
 			flow.error = message
 		elseif flow.mode ~= 'export' then
-			if not pcall(preview, flow, text) then
+			local ok, pet = pcall(Library.preview, text)
+			if ok then
+				setPreview(flow, pet)
+				flow.pack = text
+			else
 				flow.error = 'Unable to preview this pet. Try another file or description.'
 			end
 		else
@@ -125,10 +145,13 @@ function Flows.event(flow, ev, cx, hooks)
 		hooks.back()
 	elseif ev.act == 'flow-submit' then
 		submit(flow, cx, hooks)
-	elseif ev.act == 'flow-adopt' and flow.preview then
+	elseif ev.act == 'flow-adopt' and flow.preview and flow.pack then
 		adopt(flow, hooks)
-	elseif ev.act == 'flow-sample' and flow.preview then
-		flow.sample = flow.sample % #flow.samples + 1
+	elseif flow.preview and (ev.act == 'flow-next' or ev.act == 'flow-previous') then
+		local step = if ev.act == 'flow-next' then 1 else -1
+		flow.sample = (flow.sample - 1 + step) % #flow.samples + 1
+	elseif flow.preview and ev.act == 'flow-play' then
+		flow.animated = not flow.animated
 	elseif ev.act == 'flow-style' and not flow.busy and flow.mode == 'generate' then
 		rotateStyle(flow)
 	elseif ev.act == 'flow-regenerate' and flow.mode == 'generate' then
@@ -145,7 +168,11 @@ function Flows.key(flow, key, cx, hooks)
 	if flow.preview then
 		if key.name == 'right' then flow.sample = flow.sample % #flow.samples + 1; return true end
 		if key.name == 'left' then flow.sample = (flow.sample - 2) % #flow.samples + 1; return true end
-		if key.name == 'enter' then adopt(flow, hooks); return true end
+		if key.name == 'enter' and flow.pack then adopt(flow, hooks); return true end
+		if key.name == 'a' and flow.preview.animations[flow.samples[flow.sample]].motion then
+			flow.animated = not flow.animated
+			return true
+		end
 		if key.name == 'r' and flow.mode == 'generate' then regenerate(flow); return true end
 		return false
 	end
