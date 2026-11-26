@@ -7,7 +7,7 @@ A little life in your terminal. Tern Pets is a native Tern plugin with a local a
 1. Use Tern 0.9.33 or later. From this checkout run `tern plugin install ./plugin` (`tern.exe` from WSL; pass a Windows path, e.g. `tern.exe plugin install "$(wslpath -w "$PWD/plugin")"`). For development, use `tern plugin link` instead of `install`.
 2. In Tern’s command palette, choose **Show pet companion**. Give Mochi a name and adopt. No model, account, Python, or network is needed for the built-in pet.
 3. Run commands in a shell with Tern shell integration. The companion works while commands run, celebrates success, and looks sad after failure. It falls asleep after five minutes of inactivity. Resize the companion, turn off motion or automatic reactions, or use **Hide pet companion** to close the split.
-4. For Mochi and other Codex pets, select **Animation speed** (or press **M** with the companion focused) to switch between original and half speed. The preview uses the same speed. Imported and exported pack timing is unchanged.
+4. For Mochi and other Codex pets, select **Animation speed** (or press **M** with the companion focused) to cycle through original, half, and quarter speed. The preview uses the same speed. Imported and exported pack timing is unchanged.
 
 ## Generate or share pets
 
