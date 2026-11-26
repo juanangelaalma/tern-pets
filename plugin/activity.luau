@@ -1,19 +1,18 @@
+local WORK_MS = 5000
 local RESULT_MS = 2300
 local SLEEP_MS = 5 * 60 * 1000
 
 local function new(now)
 	local running = {}
-	local runningCount = 0
+	-- A shell command can be an interactive app that stays open between turns.
+	-- Keep its start for the exit reaction, but only show working briefly.
 	local lastActivity = now
 	local result = nil
 	local resultUntil = nil
 	local controller = {}
 
 	function controller:start(pane, at)
-		if not running[pane] then
-			running[pane] = true
-			runningCount += 1
-		end
+		running[pane] = at + WORK_MS
 		lastActivity = at
 		result = nil
 		resultUntil = nil
@@ -25,7 +24,6 @@ local function new(now)
 			return
 		end
 		running[pane] = nil
-		runningCount -= 1
 		lastActivity = at
 		result = if status == 0 then "happy" else "sad"
 		resultUntil = at + RESULT_MS
@@ -36,14 +34,16 @@ local function new(now)
 			return
 		end
 		running[pane] = nil
-		runningCount -= 1
 		lastActivity = at
 	end
 
 	function controller:state(at)
-		-- Running commands cannot become asleep; their completion is event-driven.
-		if runningCount > 0 then
-			return "working", nil
+		local workUntil = at
+		for _, deadline in running do
+			workUntil = math.max(workUntil, deadline)
+		end
+		if workUntil > at then
+			return "working", workUntil
 		end
 		if resultUntil ~= nil and at < resultUntil then
 			return result, resultUntil
