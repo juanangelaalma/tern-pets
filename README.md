@@ -2,6 +2,12 @@
 
 A little life in your terminal. Tern Pets is a native Tern plugin with a local animated companion that reacts to your shell.
 
+## Preview
+
+![Tern Pets gallery showing the selected Byte companion and Mochi in My pets](assets/screenshots/pet-gallery.png)
+
+![Tern Pets customization settings for Byte](assets/screenshots/pet-customization.png)
+
 See [installation and updates](docs/installation.md), [platform support](docs/platform-support.md), and [troubleshooting](docs/troubleshooting.md) for distribution details.
 
 ## Install and open Pets
