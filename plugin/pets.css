@@ -20,3 +20,235 @@
     display: block;
   }
 }
+
+/* Tern 0.9.36 has no pane-kind selector on the PiP wrapper. The companion
+ * title in host.luau supplies the reserved prefix; never target all PiPs. */
+section.tn-pane.pip[aria-label^='Tern Pets companion · '] {
+  --tern-pets-width: 160px;
+  --tern-pets-height: calc(var(--tern-pets-width) * 13 / 12);
+  --tern-pets-fit-width: min(var(--tern-pets-width), 100%);
+  --tern-pets-fit-height: min(var(--tern-pets-height), 100%);
+  &[aria-label^='Tern Pets companion · small · '] { --tern-pets-width: 96px; }
+  &[aria-label^='Tern Pets companion · large · '] { --tern-pets-width: 224px; }
+
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  padding: 0 !important;
+  pointer-events: none !important;
+
+  & * {
+    pointer-events: none !important;
+  }
+
+  & > .tn-body, & .tv, & .tv-cover, & .sf-region,
+  & .sf-image, & .sf-img-frame, & .sf-img-over {
+    background: transparent !important;
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+  }
+
+  /* Use the whole PiP rectangle so sprite and native drag target share a center. */
+  & > .tn-body, & .tv, & .tv-cover, & .sf-main[data-role='tern-pets-companion'] {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  & .sf-main[data-role='tern-pets-companion'] {
+    overflow: hidden;
+    zoom: 1 !important;
+  }
+
+  & .sf-main[data-role='tern-pets-companion'] > [data-role='tern-pets-sprite'] {
+    display: block;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: var(--tern-pets-fit-width);
+    height: var(--tern-pets-fit-height);
+    min-width: 0;
+    min-height: 0;
+  }
+
+  & [data-role='tern-pets-sprite'] .sf-col,
+  & .sf-image, & .sf-img-frame {
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0;
+    min-height: 0;
+    object-fit: contain;
+  }
+
+  &::before, &::after, & .sf-image::before, & .sf-image::after,
+  & > .tn-pip-grip, & > .tn-head > * {
+    display: none !important;
+  }
+
+  /* Keep Tern's actual drag target over the sprite, without visible chrome. */
+  & > .tn-head {
+    display: block !important;
+    position: absolute !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: var(--tern-pets-fit-width) !important;
+    height: var(--tern-pets-fit-height) !important;
+    padding: 0 !important;
+    z-index: 50 !important;
+    opacity: 0 !important;
+    pointer-events: auto !important;
+  }
+}
+
+/* Native settings surface. Keep companion/PiP rules above independent. */
+.tern-pets-settings {
+  width: 100%;
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 20px 14px 24px;
+  color: var(--t1);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.tern-pets-settings, .tern-pets-settings * { box-sizing: border-box; }
+.tern-pets-settings h1, .tern-pets-settings h2, .tern-pets-settings p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tern-pets-settings h1 { font-size: 32px; line-height: 1.15; font-weight: 650; }
+.tern-pets-settings h2 { font-size: 22px; line-height: 1.3; font-weight: 600; }
+.tern-pets-muted, .tern-pets-card-description { color: var(--t2); }
+.tern-pets-header, .tern-pets-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.tern-pets-header { justify-content: space-between; }
+.tern-pets-settings > .tern-pets-header { align-items: flex-start; }
+.tern-pets-header > div:first-child > p { margin-top: 4px; }
+.tern-pets-settings .sf-button {
+  min-height: 38px;
+  max-width: 100%;
+  font-size: 15px;
+  border-radius: 999px;
+}
+.tern-pets-settings .sf-btn-label { white-space: normal; }
+.tern-pets-settings [data-role='tern-pets-keyboard-focus'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.tern-pets-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  text-align: center;
+}
+.tern-pets-hero-art, .tern-pets-card-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tern-pets-hero-art { min-height: 188px; margin: -24px 0 -14px; }
+.tern-pets-hero-name { font-size: 18px; }
+.tern-pets-hero .tern-pets-controls {
+  justify-content: center;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--l3);
+  border-radius: 999px;
+}
+.tern-pets-hero .sf-button { min-width: 38px; }
+.tern-pets-hero .sf-button .ico, .tern-pets-library .sf-button .ico { width: 17px; height: 17px; }
+.tern-pets-settings .sf-image, .tern-pets-settings .sf-img-frame {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  pointer-events: none;
+}
+.tern-pets-settings .sf-img-over { display: none; }
+.tern-pets-none { color: var(--t2); transform: scale(2); }
+.tern-pets-hero-art > .tern-pets-none { transform: scale(3); }
+.tern-pets-customize-link { display: flex; justify-content: flex-end; margin: 8px 0 20px; }
+.tern-pets-library > .tern-pets-header { margin-bottom: 20px; }
+
+.tern-pets-grid {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.tern-pets-card, .tern-pets-card-space {
+  flex-grow: 1;
+  flex-shrink: 0;
+  flex-basis: max(calc((100% - 20px) / 3), min(228px, 100%));
+  min-width: 0;
+}
+@media (max-width: 490px) {
+  .tern-pets-settings { padding: 18px 14px; }
+}
+.tern-pets-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  position: relative;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-height: 224px;
+  padding: 18px 12px 12px;
+  border: 1px solid var(--l2);
+  border-radius: 21px;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  text-align: center;
+}
+.tern-pets-card:hover { background: var(--l1); }
+.tern-pets-card[data-tone='accent'] { border: 2px solid var(--ink3); padding: 17px 11px 11px; }
+.tern-pets-card-art { height: 104px; flex-shrink: 0; pointer-events: none; }
+.tern-pets-card-name, .tern-pets-card-description {
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tern-pets-card-name { font-size: 21px; font-weight: 600; }
+.tern-pets-card-description { font-size: 15px; line-height: 1.35; }
+.tern-pets-settings [data-role='tern-pets-selection'] {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  color: var(--t2);
+  pointer-events: none;
+}
+
+.tern-pets-actions, .tern-pets-confirmation {
+  padding: 12px;
+  margin: 8px 0 16px;
+  border: 1px solid var(--l2);
+  border-radius: 16px;
+  background: var(--raise);
+}
+.tern-pets-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.tern-pets-confirmation { border-color: var(--bad); }
+.tern-pets-confirmation p { margin: 10px 0 18px; max-width: 65ch; }
+.tern-pets-customize-preview { display: flex; align-items: center; gap: 24px; margin: 20px 0; }
+.tern-pets-setting-group { margin-top: 26px; }
+.tern-pets-setting-group > p { margin: 4px 0 12px; max-width: 65ch; }
+.tern-pets-setting-group .sf-field { flex: 1 1 230px; min-width: 0; max-width: 500px; }
+.tern-pets-notice:not(:empty), .tern-pets-error { margin-top: 20px !important; }
+.tern-pets-error { color: var(--bad); }

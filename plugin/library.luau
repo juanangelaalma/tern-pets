@@ -41,18 +41,26 @@ end
 local builtin = unpackPet('builtin', readBuiltin())
 Library.builtin = builtin
 
-function Library.list()
-	local pets = { { id = builtin.id, name = builtin.name } }
+function Library.gallery()
+	local pets, unreadable = { builtin }, 0
 	for key, name in index() do
-		if validKey(key) and type(name) == 'string' then
-			table.insert(pets, { id = key, name = name })
-		end
+		local ok, pet = pcall(function()
+			if type(name) ~= 'string' then error('Invalid library entry.', 0) end
+			local pack = read(key)
+			if type(pack.name) ~= 'string' then error('Invalid pet name.', 0) end
+			return {
+				id = key, name = pack.name, style = pack.style, description = pack.description,
+				codex = pack.schema_version == 2,
+				animations = { idle = { still = tern.base64.decode(pack.images.idle.still) } },
+			}
+		end)
+		if ok then table.insert(pets, pet) else unreadable += 1 end
 	end
 	table.sort(pets, function(a, b)
 		if a.name == b.name then return a.id < b.id end
 		return a.name < b.name
 	end)
-	return pets
+	return pets, unreadable
 end
 
 function Library.get(key)
@@ -86,6 +94,29 @@ function Library.store(text, pet)
 	if not ok then
 		if not existed then pcall(tern.fs.remove, path) end
 		error(problem, 0)
+	end
+end
+
+function Library.delete(key)
+	if key == builtin.id then error('The built-in pet cannot be deleted.', 0) end
+	if not validKey(key) then error('Unknown pet. Choose another pet.', 0) end
+	local saved = index()
+	if saved[key] == nil then error('Unknown pet. Choose another pet.', 0) end
+	local updated = table.clone(saved)
+	updated[key] = nil
+	local path = folder .. '/' .. key .. '.ternpet'
+	local exists = tern.fs.exists(path)
+	-- Commit the index first: a failed save must never leave a missing indexed file.
+	tern.kv.set(INDEX_KEY, updated)
+	if exists then
+		local ok, problem = pcall(tern.fs.remove, path)
+		if not ok then
+			local restored, restoreProblem = pcall(tern.kv.set, INDEX_KEY, saved)
+			if not restored then
+				error(tostring(problem) .. ' Restoring the library index also failed: ' .. tostring(restoreProblem), 0)
+			end
+			error(problem, 0)
+		end
 	end
 end
 

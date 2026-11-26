@@ -4,3 +4,6 @@ __pycache__/
 /target/
 /assets/mochi/node_modules/
 /assets/mochi/qa/
+/overlay/target/
+/plugin/assets/tern-pets-overlay.exe
+/plugin/assets/mochi/
