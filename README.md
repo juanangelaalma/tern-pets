@@ -1,78 +1,88 @@
 # Tern Pets
 
-A little life in your terminal. Tern Pets is a native Tern plugin with a local animated companion that reacts to your shell.
+A native [Tern](https://www.tern.dev/) plugin that brings an animated companion into your terminal. Pets can react to shell activity, live in a Tern pane or float above it, and be customized or shared as portable packs.
 
-## Preview
-
-![Tern Pets gallery showing the selected Byte companion and Mochi in My pets](assets/screenshots/pet-gallery.png)
+![Tern Pets gallery showing Byte and Mochi](assets/screenshots/pet-gallery.png)
 
 ![Tern Pets customization settings for Byte](assets/screenshots/pet-customization.png)
 
-See [installation and updates](docs/installation.md), [platform support](docs/platform-support.md), and [troubleshooting](docs/troubleshooting.md) for distribution details.
+## Features
 
-## Install and open Pets
+- **A companion in your terminal:** Start with Mochi, the built-in pet. No account, API key, Python, or network connection is needed for normal use.
+- **Shell-aware reactions:** The pet responds to shell activity using pane IDs and exit statuses—not command text or keystrokes.
+- **Flexible placement:** Dock the pet in a split or float it above the current Tern tab. Floating mode reserves no split space.
+- **A customizable library:** Select, rename, resize, and manage Mochi and imported pets. Adjust motion, activity reactions, and placement.
+- **Portable pet packs:** Import and export pets, including Codex-format animation packs. Imported pets work offline.
+- **Optional pet creation:** Generate a pet from a description with the optional OpenAI image provider.
 
-1. Use Tern 0.9.36 or later. Install with `tern plugin install github.com/juanangelaalma/tern-pets/plugin`. From a checkout, use `tern plugin install ./plugin` (`tern.exe` from WSL; pass a Windows path, e.g. `tern.exe plugin install "$(wslpath -w "$PWD/plugin")"`). For development, use `tern plugin link ./plugin` instead of `install`.
-2. From a terminal tab, choose **Open pet settings** in Tern’s command palette. Mochi is available immediately; the built-in pet needs no account, Python, or network.
-3. Choose a card in **My pets**, then **Show pet**. **Hide pet** closes the companion without changing your selection; **None** clears the active pet.
-4. Open **Customize** to rename the selected pet, choose its size, control motion and terminal reactions, or change its placement. Codex pets offer original, half, and quarter speed without changing the imported or exported pack timing.
+## Quick start
 
-On a local Windows host, you can optionally build **Tern Overlay** or **Desktop Companion** for free placement and per-pixel click-through. See [Install the native companion](docs/windows-companion.md). This current-version implementation relies on persistent process APIs observed in Tern 0.9.36 but absent from the public SDK documentation; it is not a portable desktop bridge for WSL or remote hosts. The existing Tern pane and floating placement do not need the executable. Native executables are unsigned unless a release explicitly states otherwise; review [native distribution trust](SECURITY.md#native-executable-distribution) before installing one.
+You need **Tern 0.9.36 or later**. Install the plugin from a terminal:
 
-## Floating pet mode
+```sh
+tern plugin install github.com/juanangelaalma/tern-pets/plugin
+```
 
-Open Tern’s command palette and choose **Float pet companion** to place the animated pet directly above the current tab, with no visible card and no split space reserved. Drag the character to another corner or pane. **Dock pet companion** returns it to a regular split. **Hide pet companion** closes it in this tab; **Show pet companion** reopens it in the last used mode. The last floating corner is saved locally. While the same tab and owner are still available in this window, Tern Pets also reuses the pane you dragged it over.
+Then open Tern’s command palette and choose **Open pet settings**. Select a pet under **My pets**, then choose **Show pet**. Use **Customize** to change its name, size, motion, reactions, and placement.
 
-**Open pet settings** opens a dedicated, scrollable Tern tab, whether the companion is docked, floating, or hidden. Its visibility and placement controls target the terminal tab you opened it from. Closing Settings does not close the companion. Tern’s SDK doesn’t let plugins add a section to the built-in Settings window, so Tern’s regular tab and window chrome remain visible. The gallery shows Mochi and your imported or generated pets, not Codex’s bundled collection.
+To install from a local checkout instead:
 
-The **Size** setting updates the floating character and its drag target immediately. On a small pane, Tern can limit the available space, so larger sizes may be scaled down to fit.
+```sh
+tern plugin install ./plugin
+```
 
-### Native limits
+For development, use `tern plugin link ./plugin`. From WSL when targeting Windows Tern, use `tern.exe` and a Windows path:
 
-The floating pet uses [Tern PiP](https://docs.stencil.so/tern/reference/api-window.html#layout-cx). Its invisible rectangular drag target is not shaped to the sprite; outside it, pointer input passes through to the terminal. A [drag release](https://docs.stencil.so/tern/reference/events.html#float_moved) snaps to a corner, stashes the pet, or docks it. Free placement is not supported.
+```sh
+tern.exe plugin install "$(wslpath -w "$PWD/plugin")"
+```
 
-The effect uses real alpha compositing, not a background color matched to the terminal. On Tern 0.9.36, the plugin stylesheet scopes the chrome overrides to the companion’s native PiP label. Tern does not provide a stable pane-kind selector on the outer wrapper, so a future Tern build may require a stylesheet update. Native [surface overlays](https://docs.stencil.so/tern/elements/chrome.html#overlay) are view-local and cannot replace the PiP across panes.
+See the [installation guide](docs/installation.md) for updates, removal, and optional runtimes.
 
-## Generate or share pets
+## Floating companion
 
-Install the optional tools on the machine running the Tern host:
+Choose **Float pet companion** in Tern’s command palette to place the pet above the current tab. Drag it to another corner or pane. Choose **Dock pet companion** to return it to a split; **Hide pet companion** and **Show pet companion** control visibility without changing the selected pet.
+
+Floating uses Tern’s PiP surface and snaps to a corner, stashes, or docks when you release a drag. Free placement is not supported. The floating companion and its drag target resize with the **Size** setting, subject to the available pane space.
+
+## Import, export, and create pets
+
+Import or export from **Pet actions** below the preview. Pack paths are absolute paths on the Tern host, including in remote sessions. Export does not overwrite an existing file. Imported pets play without Python.
+
+Both pack formats are self-contained UTF-8 JSON with embedded images; they are not archives or executable plugins:
+
+- **Legacy packs:** Up to 8 MiB. Include a PNG still per state and optional GIF motion. Idle is required.
+- **Codex packs:** Up to 15 MiB. Include a PNG still and lossless animated WebP for each of nine animation rows, preserving the original timing. The standard atlas is `1536×1872`, arranged as eight columns by nine rows of `192×208` cells. The extended 11-row atlas is also accepted.
+
+For optional import/export and generation tools, install dependencies on the machine running the Tern host:
 
 ```sh
 python3 -m pip install -r plugin/tools/requirements.txt
 ```
 
-On Windows, use `python` instead of `python3`. Tern must be able to find that interpreter and Pillow in its own environment. Packs and generation are not available on iOS, where the SDK cannot start a helper process.
+Use `python` on Windows. Tern must be able to find that interpreter and Pillow. To generate a pet, set `OPENAI_API_KEY` in the environment that starts the Tern host or daemon, then restart the daemon if it was already running. Generation sends your description and style, then the generated reference image and animation layout guidance to OpenAI. It can take several minutes and make up to ten image requests, which may incur charges. Terminal commands, output, local files, and unrelated environment variables are not sent.
 
-- **Create pet (optional):** Set `OPENAI_API_KEY` in the environment that starts the Tern host/daemon, then restart the daemon if it was already running. Choose a description and style, then select **Generate pet**. OpenAI receives that text and generates one canonical reference, then receives that generated image and a layout guide for each of the nine animation rows. This can take several minutes and incur up to ten image charges. Terminal commands, output, local files, and other environment variables are not sent.
-- Open **Pet actions** under the preview to import a pack or export or delete the selected custom pet. Export also works for Mochi. Delete asks for confirmation. **Refresh pets** reloads the local library without restarting Tern.
-- **Export:** Enter a new, absolute local path ending in `.ternpet`. Export never overwrites a file.
-- **Import:** Enter the absolute local path to a `.ternpet` file or a Codex `pet.json`. Keep the Codex manifest and its `spritesheet.webp` (or `spritesheet.png`) in the same folder. No provider or API key is needed. Adopted pets work offline without Python.
-- **Preview animations:** Step through animations with Previous/Next or the arrow keys, and pause or play with **A**.
+To preview animation rows, use **Previous** and **Next** or the arrow keys; press **A** to pause or play. See [Mochi artwork and visual QA](#mochi-artwork-and-visual-qa) for atlas review and regeneration.
 
-Paths refer to the Tern host, including for remote sessions. The SDK doesn’t expose a native file picker to the plugin. In Pets, press Tab or Shift+Tab to move between controls, Enter or Space to activate, and Escape to close a disclosure or go back. Pack flows show their own keys. Bind the Pets palette commands from Tern’s keyboard settings.
+## Optional Windows companion
 
-## Pack format
+On a local Windows host, you can optionally build **Tern Overlay** or **Desktop Companion** for desktop placement and per-pixel click-through. This current-version implementation relies on persistent process APIs observed in Tern 0.9.36 but absent from the public SDK documentation. It is not a portable bridge for WSL or remote hosts. Docked and floating Tern modes do not need the executable.
 
-Both pack versions use self-contained UTF-8 JSON with embedded images, not archives or executable plugins.
+Native executables are unsigned unless a release explicitly states otherwise. Review [native executable trust and limitations](SECURITY.md#native-executable-distribution) and the [Windows companion guide](docs/windows-companion.md) before installing one. See [platform support](docs/platform-support.md) for environment-specific details.
 
-- **Version 1 (legacy):** Up to 8 MiB. Contains `schema_version`, `id`, `name`, `author`, `style`, and `images`. Each state has a PNG `still` and optional GIF `motion`. Idle is required; `working`, `happy`, `sad`, `sleeping`, `greeting`, `thinking`, and `excited` are optional. Existing packs and adopted pets still work.
-- **Version 2 (Codex):** Up to 15 MiB. Adds `description` and stores a PNG still and lossless animated WebP for each of the nine [official Codex rows](https://github.com/openai/skills/blob/main/skills/.curated/hatch-pet/references/animation-rows.md), in their original timing. The `1536×1872` atlas has eight columns and nine rows of `192×208` cells. Tern Pets crops the cells without resizing, quantizing color, or flattening alpha. The native companion uses the first idle frame for reduced motion.
+## Mochi artwork and visual QA
 
-In a [Codex manifest](https://github.com/openai/skills/blob/main/skills/.curated/hatch-pet/references/codex-pet-contract.md), set `spritesheetPath` to `"spritesheet.webp"` or `"spritesheet.png"`, not the full filesystem path. Tern Pets accepts the original 9-row atlas (`spriteVersionNumber` omitted or `1`) and the 11-row `1536×2288` atlas (`spriteVersionNumber: 2`). It validates the neutral pose and look-direction rows in the extended atlas but only imports the nine standard animation loops.
+Mochi is original, full-color, vector-rigged artwork. The [Codex package](assets/mochi) and [character reference](assets/mochi/character.svg) are included. The bundled Tern pack is prebuilt; artwork authoring tools are not runtime dependencies.
 
-Imports validate geometry, frame counts, used and transparent unused cells, and image limits; pack images are saved without metadata. Each embedded asset is capped at 2 MiB. Legacy packs also retain the `1024×1024` per-frame, 64-frame GIF, and 16,777,216 decoded-pixel limits. The local library holds up to 40 custom pets.
-
-## Visual QA and Mochi artwork
-
-Validate a Codex pet and write a contact sheet, nine playable WebP loops, and a timing report to a new directory:
+Validate a Codex pet and create a contact sheet, playable WebP loops, and timing report:
 
 ```sh
 python3 pet_qa.py /path/to/pet.json --output-dir /path/to/pet-review
 ```
 
-Review the sheet for identity, clipping, transparency, and direction; play the loops to check for size or baseline jumps. An atlas passing structural validation is not a substitute for watching it.
+Review the contact sheet for identity, clipping, transparency, and direction, and play the loops to check for size or baseline jumps. Structural validation alone does not establish visual quality.
 
-Mochi is original full-color, vector-rigged artwork. Its [Codex package](assets/mochi) and [canonical character reference](assets/mochi/character.svg) are included. The bundled Tern copy is prebuilt; artwork authoring tools are not runtime dependencies. To regenerate it from the artwork source:
+To regenerate the bundled Tern pack from the artwork source:
 
 ```sh
 npm install --prefix assets/mochi
@@ -80,23 +90,35 @@ npm run --prefix assets/mochi render
 python3 plugin/tools/pack.py import assets/mochi/pet.json > plugin/assets/mochi.ternpet
 ```
 
-## Architecture
+## Development
 
-- `plugin/host.luau` owns the Tern Surface Protocol block, settings, and terminal reactions. It uses pane IDs and exit statuses from Tern’s shell integration, not keystrokes or command text. A command start shows working for up to five seconds; the companion then returns to idle even if an interactive command remains open. Tern Pets still reacts to that command’s eventual exit. Activity is aggregated across shell panes on the same Tern host; a command already running when the plugin loads may not be observed.
-- The installed Tern 0.9.33 SDK renders animated WebP and GIF blobs, but exposes no source rectangle or sprite-atlas playback API on native images. On import, the Pillow adapter crops the atlas and packages one lossless WebP loop per row. Tern plays them directly, with no plugin frame timer. The companion maps shell work, success, failure, and greeting to Codex `running`, `jumping`, `failed`, and `waving`. Inactivity holds idle still; every row is available in the preview.
-- The optional [OpenAI Images API](https://developers.openai.com/api/reference/resources/images/) provider is separate from the pack and runtime. All nine pose-strip requests use the same canonical character image. The local pipeline uses the same frame size and baseline across rows, rejects unusable strips instead of fabricating poses, and validates the resulting atlas.
-- The installed SDK types (`tern plugin types DIR`) are authoritative for supported APIs. The implementation follows the official [longrun example](https://github.com/stencil-hq/tern-sdk/tree/main/plugins/examples/longrun) for host hooks and retained block render contexts, and the official [native image reference](https://docs.stencil.so/tern/elements/data.html#image) for blob rendering.
+The installable plugin is `plugin/`. Link it into Tern while developing:
 
-See [runtime architecture](docs/runtime-architecture.md) for host/window ownership, local versus remote paths, mutable data, and the native SDK blocker.
+```sh
+tern plugin link ./plugin
+```
 
-## Verification and platform notes
+Run the format regression tests:
 
-On Windows Tern 0.9.33, we exercised native WebP timing, reduced motion, animation previews, shell reactions, Codex and legacy imports, and v2 export. Mochi passed the official hatch-pet atlas and frame validators. The optional generator was tested offline for reference reuse and request handling; no live paid OpenAI request was made.
+```sh
+python3 -m unittest discover -s tests
+```
 
-Run the format regression tests with `python3 -m unittest discover -s tests`.
+For changes to the Rust companion, see the [Windows companion guide](docs/windows-companion.md) and [contribution guidelines](CONTRIBUTING.md). The [runtime architecture](docs/runtime-architecture.md) describes host/window ownership, data paths, shell reactions, and native runtime limitations.
 
-## Contributing and distribution
+## Contributing and support
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md). [Community submission guidance](docs/community-submission.md) covers release prerequisites and the actual Awesome Tern `list.yml` format. Preparing these files does not publish a release or submit a listing. The existing license is unchanged; owner confirmation of licensing and redistribution rights remains a public-release gate.
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change, and use [SECURITY.md](SECURITY.md) for vulnerability reports. For troubleshooting, include the Tern and plugin versions, operating system, and whether the host is local, WSL, or remote. Remove API keys, private terminal output, and personal pet files from reports.
 
-The existing [LICENSE](LICENSE) file contains MIT text, but the owner's intended licensing terms and rights to redistribute included artwork and dependencies must be confirmed before public distribution. No license terms were selected or changed during this preparation.
+Useful project guides:
+
+- [Installation and updates](docs/installation.md)
+- [Platform support](docs/platform-support.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Windows native companion](docs/windows-companion.md)
+- [Runtime architecture](docs/runtime-architecture.md)
+- [Changelog](CHANGELOG.md)
+
+## License and distribution
+
+The repository includes a [LICENSE](LICENSE) file containing MIT text. The owner’s intended licensing terms and rights to redistribute the included artwork and dependencies have not been confirmed. Do not treat the file as confirmation that those rights have been cleared; public distribution remains subject to owner confirmation.
