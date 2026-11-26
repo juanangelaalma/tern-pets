@@ -14,7 +14,8 @@ local codexMoods = { working = 'running', happy = 'jumping', sad = 'failed', sle
 local blocks = {}
 local activity = Activity.new(tern.now())
 local tick = nil
-local prefs = { adopted = false, active = Builtin.id, names = {}, size = 'medium', animations = true, reactions = true }
+local prefs = { adopted = false, active = Builtin.id, names = {}, size = 'medium', animations = true,
+	reactions = true, slowMotion = false }
 local active = Builtin
 local greetingUntil = 0
 local loadError = nil
@@ -33,6 +34,7 @@ if loaded and type(saved) == 'table' then
 	if sizes[saved.size] then prefs.size = saved.size end
 	if type(saved.animations) == 'boolean' then prefs.animations = saved.animations end
 	if type(saved.reactions) == 'boolean' then prefs.reactions = saved.reactions end
+	prefs.slowMotion = saved.slowMotion == true
 elseif not loaded then
 	loadError = 'Unable to read saved preferences. Check local storage permissions and reopen the companion.'
 end
@@ -101,7 +103,26 @@ local function reaction()
 	return if mood == 'idle' and now < greetingUntil then 'greeting' else mood
 end
 
--- Blob IDs belong to a block. Cache both formats once, not on every render.
+-- Codex motion blobs are validated RIFF WebPs. Each ANMF chunk stores its
+-- 24-bit millisecond duration at payload offset 12; leave frame data untouched.
+local function halfSpeed(webp)
+	local data = buffer.fromstring(webp)
+	local offset = 12
+	while offset < buffer.len(data) do
+		local size = buffer.readu32(data, offset + 4)
+		if buffer.readstring(data, offset, 4) == 'ANMF' then
+			local duration = offset + 20
+			local milliseconds = buffer.readu16(data, duration) + 65536 * buffer.readu8(data, duration + 2)
+			milliseconds *= 2
+			buffer.writeu16(data, duration, milliseconds % 65536)
+			buffer.writeu8(data, duration + 2, math.floor(milliseconds / 65536))
+		end
+		offset += 8 + size + size % 2
+	end
+	return buffer.tostring(data)
+end
+
+-- Blob IDs belong to a block. Cache each playback variant, not every render.
 local function image(state, cx, pack, mood, size, animated, previewLabel)
 	local row = if pack.codex and not previewLabel then codexMoods[mood] or mood else mood
 	local animation = pack.animations[row] or pack.animations.idle
@@ -117,11 +138,13 @@ local function image(state, cx, pack, mood, size, animated, previewLabel)
 			blobs = {}
 			cache[asset] = blobs
 		end
-		if not blobs[kind] then
+		local slow = kind == 'motion' and pack.codex and prefs.slowMotion
+		local key = if slow then 'slow' else kind
+		if not blobs[key] then
 			local mime = if kind == 'still' then 'image/png' elseif pack.codex then 'image/webp' else 'image/gif'
-			blobs[kind] = cx:blob(asset[kind], mime)
+			blobs[key] = cx:blob(if slow then halfSpeed(asset.motion) else asset[kind], mime)
 		end
-		return blobs[kind]
+		return blobs[key]
 	end
 	local alt = petName(pack) .. ' — ' .. (previewLabel or labels[mood] or mood)
 	local function node(asset, kind, role, key)
@@ -186,6 +209,10 @@ local function mainView(state, cx)
 	end
 	table.insert(nodes, button('Size: ' .. prefs.size, 'size', { keys = { 's' } }))
 	table.insert(nodes, checkbox('Animate pet (A)', 'animations', prefs.animations))
+	if active.codex then
+		table.insert(nodes, button(if prefs.slowMotion then 'Animation speed: Half' else 'Animation speed: Original',
+			'speed', { keys = { 'm' } }))
+	end
 	table.insert(nodes, checkbox('React to terminal activity (T)', 'reactions', prefs.reactions))
 	if not state.renaming then
 		table.insert(nodes, button('Switch pet', 'switch', { keys = { 'p' } }))
@@ -249,6 +276,7 @@ local function action(state, ev)
 	elseif ev.act == 'save-name' then saveName(state, false)
 	elseif ev.act == 'cancel-name' then state.renaming = false; state.error = nil
 	elseif ev.act == 'size' then persist(state, { size = sizeOrder[prefs.size] })
+	elseif ev.act == 'speed' and active.codex then persist(state, { slowMotion = not prefs.slowMotion })
 	elseif ev.act == 'switch' then switchPet(state)
 	elseif ev.act == 'import' or ev.act == 'export' or ev.act == 'generate' or ev.act == 'preview' then
 		state.flow = Flows.open(ev.act, if ev.act == 'preview' then active else nil, prefs.animations)
@@ -301,6 +329,7 @@ local function key(state, pressed, cx)
 	local act = shortcuts[pressed.name]
 	if act then action(state, { act = act }); return true end
 	if pressed.name == 'a' then persist(state, { animations = not prefs.animations }); return true end
+	if pressed.name == 'm' and active.codex then persist(state, { slowMotion = not prefs.slowMotion }); return true end
 	if pressed.name == 't' then persist(state, { reactions = not prefs.reactions }); return true end
 	return false
 end
